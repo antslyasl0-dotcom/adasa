@@ -175,8 +175,8 @@ function applyAuto(withFilter, silent) {
   S.base = b;
   if (withFilter) {
     S.presetId = suggestPreset(S.stats);
-    S.presetAmt = 0.75;
-    $('#presetAmt').value = 75; $('#presetAmtV').textContent = ar(75) + '٪';
+    S.presetAmt = 0.9;
+    $("#presetAmt").value = 90; $("#presetAmtV").textContent = ar(90) + '٪';
   }
   buildSliders(); markThumbs(); draw();
   if (!silent) {
@@ -225,7 +225,7 @@ function buildThumbs() {
   el.innerHTML = '';
   const list = presetsOf(curCat);
   const dpr = Math.min(2, window.devicePixelRatio || 1);
-  const tw = Math.round(66 * dpr), th = Math.round(tw * (S.ih / S.iw));
+  const tw = Math.round(78 * dpr), th = Math.round(tw * (S.ih / S.iw));
   const base = { ...S.base };
 
   for (const pr of list) {
@@ -513,3 +513,4 @@ function init() {
 }
 init();
 window.__adasa = S;
+window.__eff = effective;   // للاختبار

@@ -235,3 +235,37 @@ export const PRESET_BY_ID = Object.fromEntries(PRESETS.map((p) => [p.id, p]));
 export function presetsOf(cat) {
   return PRESETS.filter((p) => p.cat === cat);
 }
+
+/* ===== تقوية الطابع =====
+   الفلاتر كلها تجلس فوق التصحيح التلقائي نفسه، فإن كانت قِيَم طابعها خافتة
+   طغت القاعدة المشتركة عليها وبدت متشابهة. لذلك تُضخَّم المعاملات التي تصنع
+   الهوية — المازج اللوني والتدرّج والبهتان والحُبيبات — دون المساس بمعاملات
+   الضوء، كي لا يُفسد الفلترُ تعريضًا صحيحًا. */
+const CHAR = {
+  hsl: 1.75, tintAmt: 1.9, fade: 1.45, grain: 1.4, vignette: 1.4,
+  saturation: 1.35, vibrance: 1.3, temp: 1.5, tint: 1.4, contrast: 1.2, clarity: 1.2,
+};
+const lim = (v, a, b) => (v < a ? a : v > b ? b : v);
+
+for (const p of PRESETS) {
+  for (const key of ['saturation', 'vibrance', 'temp', 'tint', 'contrast', 'clarity', 'fade', 'grain', 'vignette']) {
+    if (p[key] !== undefined) {
+      const mx = key === 'saturation' && p[key] <= -0.99 ? 1 : 1;   // الأبيض والأسود يبقى -1
+      p[key] = p[key] <= -0.99 && key === 'saturation' ? -1 : lim(p[key] * CHAR[key], -mx, mx);
+    }
+  }
+  if (p.hsl) {
+    for (const b of Object.keys(p.hsl)) {
+      const v = p.hsl[b];
+      v.h = lim((v.h || 0) * CHAR.hsl, -1, 1);
+      v.s = lim((v.s || 0) * CHAR.hsl, -1, 1);
+      v.l = lim((v.l || 0) * CHAR.hsl, -1, 1);
+    }
+  }
+  for (const t of ['shadowTint', 'highlightTint']) {
+    if (p[t]) p[t].amount = lim(p[t].amount * CHAR.tintAmt, 0, 1);
+  }
+  if (p.curve && p.curve.rgb) {
+    p.curve = { rgb: p.curve.rgb.map(([x, y]) => [x, lim(x + (y - x) * 1.35, 0, 1)]) };
+  }
+}

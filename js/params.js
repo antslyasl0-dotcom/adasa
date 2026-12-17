@@ -47,6 +47,7 @@ export const PANELS = [
   {
     id: 'detail', name: 'التفاصيل', icon: 'focus',
     params: [
+      { id: 'deconv', name: 'استرجاع التفاصيل', min: 0, max: 1, step: 0.01 },
       { id: 'sharpen', name: 'الحدة', min: 0, max: 1, step: 0.01 },
       { id: 'denoise', name: 'تقليل التشويش', min: 0, max: 1, step: 0.01 },
       { id: 'skin', name: 'تنعيم البشرة', min: 0, max: 1, step: 0.01 },

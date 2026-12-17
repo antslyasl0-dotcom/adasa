@@ -26,12 +26,50 @@ void main(){
   outColor = vec4(sum, 1.0);
 }`;
 
+
+/* فكّ الالتفاف بطريقة ريتشاردسون–لوسي.
+   التمويه البصري عملية رياضية معروفة، وهذه تعكسها بالتكرار:
+   نفترض صورة حادّة، نموّهها، نقارنها بالملتقَط، ونصحّح الفرق. مرّتين أو ثلاثًا.
+   هذا يسترجع تفصيلًا مسجَّلًا فعلًا في الملف، بخلاف الشحذ الذي يضخّم الحواف فحسب. */
+export const RL = `#version 300 es
+precision highp float;
+in vec2 vUV;
+out vec4 outColor;
+uniform sampler2D uA;
+uniform sampler2D uB;
+uniform vec2  uDir;        // اتجاه التمويه (0 للأوضاع الأخرى)
+uniform vec4  uTile;       // لجلب المنطقة الصحيحة من الصورة الأصلية
+uniform float uDamp;       // حدّ التصحيح — يمنع تضخيم التشويش
+uniform int   uMode;       // 3 جلب · 0 تمويه · 1 نسبة · 2 ضرب
+
+void main(){
+  if (uMode == 3) {
+    vec2 g = vec2(uTile.x + vUV.x * uTile.z, uTile.y + (1.0 - vUV.y) * uTile.w);
+    outColor = vec4(texture(uA, g).rgb, 1.0);
+  } else if (uMode == 0) {
+    float w[3] = float[](0.38774, 0.24477, 0.06136);
+    vec3 sum = texture(uA, vUV).rgb * w[0];
+    sum += (texture(uA, vUV + uDir).rgb + texture(uA, vUV - uDir).rgb) * w[1];
+    sum += (texture(uA, vUV + uDir * 2.0).rgb + texture(uA, vUV - uDir * 2.0).rgb) * w[2];
+    outColor = vec4(sum, 1.0);
+  } else if (uMode == 1) {
+    vec3 o = texture(uA, vUV).rgb;
+    vec3 c = texture(uB, vUV).rgb;
+    vec3 r = o / max(c, vec3(0.004));
+    outColor = vec4(clamp(r, 1.0 - uDamp, 1.0 + uDamp), 1.0);
+  } else {
+    outColor = vec4(clamp(texture(uA, vUV).rgb * texture(uB, vUV).rgb, 0.0, 1.0), 1.0);
+  }
+}`;
+
 export const MAIN = `#version 300 es
 precision highp float;
 in vec2 vUV;
 out vec4 outColor;
 
-uniform sampler2D uTex;      // الصورة الأصلية
+uniform sampler2D uTex;      // الصورة الأصلية (للمقارنة قبل/بعد)
+uniform sampler2D uSrc;      // المصدر بعد فكّ الالتفاف، بمقاس ما يُرسم
+uniform vec2  uSrcTexel;     // بكسل واحد من uSrc
 uniform sampler2D uBlur;     // نسخة ممّوهة للوضوح وإزالة الضباب
 uniform sampler2D uCurve;    // المنحنى النغمي كجدول بحث
 uniform vec2  uTexel;        // حجم البكسل الواحد
@@ -84,7 +122,7 @@ float bandWeight(float hue, float center){
 void main(){
   // الموضع داخل الصورة كاملة، ومحور ص من الأعلى كما ترتّبه الصورة
   vec2 gUV = vec2(uTile.x + vUV.x * uTile.z, uTile.y + (1.0 - vUV.y) * uTile.w);
-  vec3 src = texture(uTex, gUV).rgb;
+  vec3 src = texture(uSrc, vUV).rgb;
   vec3 c = toLinear(src);
 
   /* ===== التعريض بوحدة الستوب ===== */
@@ -150,10 +188,10 @@ void main(){
     vec3 by = texture(uBlur, gUV + vec2(0.0, b2.y)).rgb - texture(uBlur, gUV - vec2(0.0, b2.y)).rgb;
     float edge = smoothstep(0.012, 0.14, length(bx) + length(by));
 
-    vec3 avg = (texture(uTex, gUV + vec2(uTexel.x, 0.0)).rgb
-              + texture(uTex, gUV - vec2(uTexel.x, 0.0)).rgb
-              + texture(uTex, gUV + vec2(0.0, uTexel.y)).rgb
-              + texture(uTex, gUV - vec2(0.0, uTexel.y)).rgb) * 0.25;
+    vec3 avg = (texture(uSrc, vUV + vec2(uSrcTexel.x, 0.0)).rgb
+              + texture(uSrc, vUV - vec2(uSrcTexel.x, 0.0)).rgb
+              + texture(uSrc, vUV + vec2(0.0, uSrcTexel.y)).rgb
+              + texture(uSrc, vUV - vec2(0.0, uSrcTexel.y)).rgb) * 0.25;
     vec3 hf = src - avg;                       // التردّد العالي: تشويش + تفاصيل دقيقة
     float amp = 1.0 + max(uExposure, 0.0) * 0.85;   // رفع التعريض يضخّم التشويش أيضًا
     float gain = uSharpen * 1.25 * mix(0.18, 1.0, edge)
@@ -218,5 +256,5 @@ void main(){
   vec3 result = clamp(g, 0.0, 1.0);
 
   /* موضع المقارنة: يسار الخط الأصل ويمينه المعدّل (الواجهة عربية) */
-  outColor = vec4(gUV.x > uSplit ? src : result, 1.0);
+  outColor = vec4(gUV.x > uSplit ? texture(uTex, gUV).rgb : result, 1.0);
 }`;

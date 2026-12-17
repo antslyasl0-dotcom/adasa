@@ -261,8 +261,13 @@ export function autoParams(s, strength = 'balanced', opts = {}) {
   o.denoise = clampR(dn * k, 0, 0.5);
   // كل صورة رقمية تحتاج شحذ إخراج، حتى الحادّة أصلًا — والناعمة تحتاج أكثر.
   // الضبابية الشديدة وحدها يُخفَّض لها الشحذ كي لا يتحوّل إلى هالات.
-  const sharpNeed = s.isBlurry ? 0.16 : clampR(0.46 - s.sharpness * 1.0, 0.3, 0.5);
-  o.sharpen = clampR(sharpNeed * k * (1 - o.denoise * 0.5), 0, 0.65);
+  // فكّ الالتفاف يسترجع التفصيل المسجَّل؛ كلّما نعُمت الصورة زادت الحاجة إليه.
+  // ويُخفَّض مع التشويش، لأنه يضخّمه كما يضخّم التفصيل.
+  const dcNeed = clampR((0.19 - s.sharpness) * 3.4 + 0.22, 0, 0.75);
+  o.deconv = clampR(dcNeed * k * (1 - o.denoise * 0.7), 0, 0.8);
+  // الشحذ يتراجع حين يقوم فكّ الالتفاف بالعمل، كي لا تتراكب الهالات
+  const sharpNeed = s.isBlurry ? 0.14 : clampR(0.4 - s.sharpness * 1.0, 0.22, 0.44);
+  o.sharpen = clampR(sharpNeed * k * (1 - o.denoise * 0.5) * (1 - o.deconv * 0.55), 0, 0.65);
 
   /* 9 — اللون */
   // تشبّع الصورة الحقيقية ٠٫٣–٠٫٨، فالعتبة القديمة (٠٫٣) كانت تُصفّر الحيوية دائمًا

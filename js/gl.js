@@ -1,5 +1,5 @@
 /* محرك WebGL2: يرفع الصورة مرة واحدة، ويعيد رسمها بكل التعديلات في تمريرة واحدة */
-import { VERT, BLUR, MAIN } from './shader.js';
+import { VERT, BLUR, MAIN, RL } from './shader.js';
 
 const BAND_KEYS = ['red', 'orange', 'yellow', 'green', 'aqua', 'blue', 'purple', 'magenta'];
 
@@ -39,6 +39,7 @@ export class Engine {
 
     this.pMain = program(gl, VERT, MAIN);
     this.pBlur = program(gl, VERT, BLUR);
+    this.pRL = program(gl, VERT, RL);
 
     const vao = gl.createVertexArray();
     gl.bindVertexArray(vao);
@@ -54,14 +55,18 @@ export class Engine {
     this.blurTexel = [1 / 768, 1 / 768];
     this.blurA = this.makeTarget(1, 1);
     this.blurB = this.makeTarget(1, 1);
+    // النسبة في ريتشاردسون–لوسي تتجاوز ١، فنسيج ٨ بتات يقصّها وينفجر الحساب
+    this.floatOK = !!(gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float'));
+    this.rl = [0,1,2,3,4].map(() => this.makeTarget(1, 1, this.floatOK));   // O · E0 · E1 · T1 · T2
     this.uloc = new Map();
   }
 
-  makeTex(w, h, data = null) {
+  makeTex(w, h, data = null, float = false) {
     const gl = this.gl;
     const t = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, t);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, data);
+    if (float) gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, w, h, 0, gl.RGBA, gl.HALF_FLOAT, null);
+    else gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, data);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
@@ -69,21 +74,22 @@ export class Engine {
     return t;
   }
 
-  makeTarget(w, h) {
+  makeTarget(w, h, float = false) {
     const gl = this.gl;
-    const tex = this.makeTex(w, h);
+    const tex = this.makeTex(w, h, null, float);
     const fb = gl.createFramebuffer();
     gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    return { tex, fb, w, h };
+    return { tex, fb, w, h, float };
   }
 
   resizeTarget(t, w, h) {
     if (t.w === w && t.h === h) return t;
     const gl = this.gl;
     gl.bindTexture(gl.TEXTURE_2D, t.tex);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    if (t.float) gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, w, h, 0, gl.RGBA, gl.HALF_FLOAT, null);
+    else gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
     t.w = w; t.h = h;
     return t;
   }
@@ -160,6 +166,60 @@ export class Engine {
     this.blurReady = true;
   }
 
+
+  /* ===== فكّ الالتفاف =====
+     يُبنى مصدرٌ مفكوك بمقاس ما سيُرسم. مع قوة صفر يكتفي بجلب المنطقة،
+     فيبقى المسار واحدًا سواء فُعِّل أم لا. */
+  buildSource(w, h, tile, deconv) {
+    const gl = this.gl;
+    const [O, E0, E1, T1, T2] = this.rl;
+    for (const t of this.rl) this.resizeTarget(t, w, h);
+
+    gl.useProgram(this.pRL);
+    gl.bindVertexArray(this.vao);
+    const L = (n) => this.loc(this.pRL, n);
+    gl.uniform1i(L('uA'), 0);
+    gl.uniform1i(L('uB'), 1);
+    gl.viewport(0, 0, w, h);
+
+    const pass = (mode, texA, texB, target, dir) => {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, target.fb);
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, texA);
+      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, texB || texA);
+      gl.uniform1i(L('uMode'), mode);
+      gl.uniform2f(L('uDir'), dir ? dir[0] : 0, dir ? dir[1] : 0);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    };
+
+    gl.uniform4f(L('uTile'), tile[0], tile[1], tile[2], tile[3]);
+    pass(3, this.texSrc, null, O);                 // المنطقة كما التُقطت
+
+    const amt = Math.max(0, Math.min(1, deconv || 0));
+    if (amt < 0.004 || !this.floatOK) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      return O.tex;
+    }
+
+    const r = 0.85 + amt * 0.6;                     // نصف قطر نواة التمويه المفترضة
+    const dx = [r / w, 0], dy = [0, r / h];
+    gl.uniform1f(L('uDamp'), 0.18 + amt * 0.32);
+    const iters = amt < 0.3 ? 1 : amt < 0.65 ? 2 : 3;
+
+    pass(3, this.texSrc, null, E0);                 // التقدير يبدأ من الملتقَط
+    let cur = E0, nxt = E1;
+    for (let i = 0; i < iters; i++) {
+      pass(0, cur.tex, null, T1, dx);               // T1 = تمويه أفقي
+      pass(0, T1.tex, null, T2, dy);                // T2 = تمويه التقدير
+      pass(1, O.tex, T2.tex, T1);                   // T1 = النسبة المحدودة
+      pass(0, T1.tex, null, T2, dx);
+      pass(0, T2.tex, null, T1, dy);                // T1 = تمويه النسبة
+      pass(2, cur.tex, T1.tex, nxt);                // التقدير الجديد
+      const t = cur; cur = nxt; nxt = t;
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    return cur.tex;
+  }
+
   setUniforms(p) {
     const gl = this.gl, L = (n) => this.loc(this.pMain, n);
     const f = (n, v) => gl.uniform1f(L('u' + n), v || 0);
@@ -193,12 +253,18 @@ export class Engine {
     if (!this.blurReady) this.buildBlur();
     this.setCurve(p.curve);
 
+    const cw = this.canvas.width, ch = this.canvas.height;
+    const srcTex = this.buildSource(cw, ch, [0, 0, 1, 1], p.deconv);
+
     gl.useProgram(this.pMain);
     gl.bindVertexArray(this.vao);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+    gl.viewport(0, 0, cw, ch);
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.texSrc);
     gl.uniform1i(this.loc(this.pMain, 'uTex'), 0);
+    gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, srcTex);
+    gl.uniform1i(this.loc(this.pMain, 'uSrc'), 3);
+    gl.uniform2f(this.loc(this.pMain, 'uSrcTexel'), 1 / cw, 1 / ch);
     gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, this.blurB.tex);
     gl.uniform1i(this.loc(this.pMain, 'uBlur'), 1);
     gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, this.curveTex);
@@ -243,9 +309,30 @@ export class Engine {
       for (let cx = 0; cx < cols; cx++) {
         const x = cx * TILE, y = ry * TILE;
         const w = Math.min(TILE, outW - x), h = Math.min(TILE, outH - y);
+        const tileRect = [x / outW, y / outH, w / outW, h / outH];
+        // فكّ الالتفاف يُبنى لكل بلاطة على حدة بمقاسها
+        const srcTex = this.buildSource(w, h, tileRect, p.deconv);
+
         this.canvas.width = w; this.canvas.height = h;
+        gl.useProgram(this.pMain);
+        gl.bindVertexArray(this.vao);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.texSrc);
+        gl.uniform1i(this.loc(this.pMain, 'uTex'), 0);
+        gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, this.blurB.tex);
+        gl.uniform1i(this.loc(this.pMain, 'uBlur'), 1);
+        gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, this.curveTex);
+        gl.uniform1i(this.loc(this.pMain, 'uCurve'), 2);
+        gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, srcTex);
+        gl.uniform1i(this.loc(this.pMain, 'uSrc'), 3);
+        gl.uniform2f(this.loc(this.pMain, 'uSrcTexel'), 1 / w, 1 / h);
+        gl.uniform2f(this.loc(this.pMain, 'uTexel'), 1 / outW, 1 / outH);
+        gl.uniform2f(this.loc(this.pMain, 'uBlurTexel'), this.blurTexel[0], this.blurTexel[1]);
+        gl.uniform1f(this.loc(this.pMain, 'uSplit'), 1);
+        this.setUniforms(p);
+
         gl.viewport(0, 0, w, h);
-        gl.uniform4f(this.loc(this.pMain, 'uTile'), x / outW, y / outH, w / outW, h / outH);
+        gl.uniform4f(this.loc(this.pMain, 'uTile'), tileRect[0], tileRect[1], tileRect[2], tileRect[3]);
         gl.drawArrays(gl.TRIANGLES, 0, 3);
         ctx.drawImage(this.canvas, x, y);
       }
