@@ -191,7 +191,7 @@ async function loadFile(file, restore) {
     }
     syncAI();
     /* ثم يأتي الذكاء الاصطناعي فوقه، إن كان النموذج محمّلًا */
-    if (S.aiOn && S.aiFaces > 0 && await S.ai.cached()) applyAI();
+    if (S.aiOn && !AI_CRASHED && S.aiFaces > 0 && await S.ai.cached()) applyAI();
     S.restoring = false;
     touchHistory();
   } catch (e) {
@@ -308,6 +308,25 @@ function applyAuto(withFilter, silent) {
 }
 
 /* ================= ترميم الوجوه بالذكاء الاصطناعي ================= */
+
+/* شاهد الانهيار.
+
+   نموذج الترميم يبلغ بذاكرة المتصفح نحو ١٫١ ج.ب في ذروته (مقيس). على جوال
+   ضيّق الذاكرة ينهي النظام اللسان بلا إنذار. وما كان يجعل ذلك كارثة أن
+   النموذج — بعد تخزينه — يعمل تلقائيًا عند كل فتح صورة: انهيار، فإعادة
+   تحميل، فانهيار… حتى يعرض سفاري «حدثت مشكلة بشكل متكرر».
+
+   الحلّ: علامة تُكتب قبل أي عمل ثقيل وتُمحى بعد نجاحه. إن وجدناها عند
+   الإقلاع فالمحاولة السابقة لم تكتمل — أي أن اللسان مات — فلا نعيدها
+   تلقائيًا، ونقول للمستخدم ما جرى. */
+const AI_MARK = 'adasa-ai-try';
+const aiMark = {
+  set() { try { localStorage.setItem(AI_MARK, String(+(localStorage.getItem(AI_MARK) || 0) + 1)); } catch { /* لا بأس */ } },
+  clear() { try { localStorage.removeItem(AI_MARK); } catch { /* لا بأس */ } },
+  fails() { try { return +(localStorage.getItem(AI_MARK) || 0); } catch { return 0; } },
+};
+const AI_CRASHED = aiMark.fails();      // يُقرأ مرّة عند الإقلاع، قبل أي كتابة
+
 const faceWord = (n) =>
   n === 1 ? 'وجه واحد' : n === 2 ? 'وجهان' : n <= 10 ? `${ar(n)} وجوه` : `${ar(n)} وجهًا`;
 
@@ -319,7 +338,15 @@ function syncAI() {
   S.ai.cached().then((has) => {
     $('#aiAsk').classList.toggle('hidden', has);
     $('#aiBody').classList.toggle('hidden', !has);
-    if (!has) aiState(`${faceWord(S.aiFaces)} — غير مفعّل`);
+    const run = $('#btnAiRun');
+    if (!has) {
+      aiState(`${faceWord(S.aiFaces)} — غير مفعّل`);
+      run.classList.add('hidden');
+      return;
+    }
+    /* الزرّ يظهر ما لم يكن الترميم مطبَّقًا بالفعل على هذه الصورة. */
+    run.classList.toggle('hidden', !!S.aiFull && S.aiFull !== S.src);
+    if (AI_CRASHED) aiState('توقّف آخر مرة لضيق ذاكرة المتصفح — جرّب ثانية');
   });
 }
 
@@ -342,8 +369,11 @@ async function applyAI() {
   S.aiBusy = true;
   aiState('جارٍ المعالجة…', 'busy');
   spin(true);
+  await saveHistoryNow();      // قبل أثقل خطوة: إن مات اللسان بقي عملك
+  aiMark.set();
   try {
     const r = await S.ai.enhance(S.src, { strength: S.aiAmt });
+    aiMark.clear();            // وصلنا — فالذاكرة احتملته
     aiBar(null);
     if (!r.bitmap) {
       S.aiFaces = 0;
@@ -357,9 +387,11 @@ async function applyAI() {
     await rebuildCrop();
     syncSave();
     aiState(`${faceWord(r.faces)} · ${ar((r.ms / 1000).toFixed(1))} ث`, 'on');
+    $('#btnAiRun').classList.add('hidden');
   } catch (e) {
     aiBar(null);
     aiState('تعذّر');
+    $('#btnAiRun').classList.remove('hidden');
     toast('تعذّر ترميم الوجوه: ' + e.message);
   } finally {
     S.aiBusy = false;
@@ -481,6 +513,22 @@ function touchHistory() {
     });
     buildRecent();
   }, 1400);
+}
+
+/* حفظ فوريّ بلا انتظار الـ١٤٠٠ مللي. يُستدعى قبل كل عملية ثقيلة — تنزيل
+   النموذج مثلًا — حتى لو أنهى المتصفح الصفحة لضيق الذاكرة وجدتَ عملك كما
+   تركته في «آخر صورك». الأصل نفسه محفوظ منذ لحظة الفتح. */
+async function saveHistoryNow() {
+  if (!S.histId || S.restoring) return;
+  clearTimeout(histTimer);
+  try {
+    const thumb = await histThumb();
+    await HIST.putItem({
+      id: S.histId, ts: Date.now(), name: S.name,
+      w: S.iw, h: S.ih, thumb, state: currentState(),
+    });
+    buildRecent();
+  } catch { /* الحفظ مساعدة، لا شرط */ }
 }
 
 let recentURLs = [];
@@ -999,6 +1047,7 @@ function init() {
     $('#btnAiGet').disabled = true;
     aiState('جارٍ التنزيل…', 'busy');
     aiBar(0);
+    await saveHistoryNow();      // قبل أثقل خطوة في التطبيق
     try {
       await S.ai.loadModel();
       $('#aiAsk').classList.add('hidden');
@@ -1007,9 +1056,14 @@ function init() {
     } catch (e) {
       aiBar(null);
       aiState('تعذّر التنزيل');
-      toast('تعذّر تنزيل النموذج: ' + e.message);
+      const m = String((e && e.message) || e);
+      toast(/memory|allocat|RangeError|قصور/i.test(m)
+        ? 'لم تتّسع ذاكرة المتصفح للنموذج. أغلق الألسنة الأخرى وحاول ثانية — وبقيّة التطبيق تعمل كاملًا بدونه.'
+        : 'تعذّر تنزيل النموذج: ' + m);
     } finally { $('#btnAiGet').disabled = false; }
   };
+
+  $('#btnAiRun').onclick = () => applyAI();
 
   $('#btnCrop').onclick = () => openCrop(null);
   $('#btnCropClear').onclick = () => setCrop(null, 'عاد الإطار الكامل');

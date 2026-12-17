@@ -60,59 +60,126 @@ async function storeGet(db, key) {
   return at === meta.total ? buf : null;
 }
 
-async function storePut(db, key, parts, total) {
-  let i = 0, at = 0;
-  for (const chunk of parts) {
-    await tx(db, 'readwrite', (s) => s.put(chunk, `${key}:${i}`));
-    i++; at += chunk.byteLength;
-  }
-  await tx(db, 'readwrite', (s) => s.put({ total: at, parts: i, at: Date.now() }, key + ':meta'));
-  return at;
+/* يحذف قطع نموذج ناقص حتى لا تبقى شاغلةً لحصّة التخزين. */
+async function storeDrop(db, key) {
+  const meta = await tx(db, 'readonly', (s) => s.get(key + ':meta'));
+  const parts = (meta && meta.parts) || 64;
+  await tx(db, 'readwrite', (s) => {
+    for (let i = 0; i < parts; i++) s.delete(`${key}:${i}`);
+    s.delete(key + ':meta');
+  });
 }
 
-async function fetchModel(url, label) {
-  let db = null;
-  try { db = await openDB(); } catch { /* بلا تخزين — ينزّل في كل مرة */ }
-  if (db) {
-    try {
-      const hit = await storeGet(db, url);
-      if (hit) { post('progress', { label, pct: 1 }); return hit; }
-    } catch { /* تجاهل وأعِد التنزيل */ }
-  }
+/* يُنزّل بلا أن يجمع الملف كلّه في الذاكرة: يملأ مخزنًا مؤقّتًا بحجم قطعة
+   واحدة، يكتبه في التخزين، ثمّ يعيد استعماله. ذروة الذاكرة أثناء التنزيل
+   ٣٢ م.ب مهما كبر النموذج.
 
-  const net = await fetch(url);
-  if (!net.ok) throw new Error(`${label}: ${net.status}`);
-  const total = +net.headers.get('content-length') || 0;
-  const reader = net.body.getReader();
+   الطريقة السابقة كانت تُبقي ثلاث نسخ كاملة معًا (القطع الواردة، ثمّ المخزن
+   المجمّع، ثمّ قطع التخزين) — نحو ٩٥٠ م.ب لنموذج ٣٢٤ م.ب. هذا ما كان يقتل
+   لسان سفاري على الجوال في منتصف التنزيل. */
+async function streamToStore(db, key, urls, label, total) {
+  const pad = new Uint8Array(CHUNK);
+  let fill = 0, idx = 0, got = 0;
+
+  const flush = async () => {
+    if (!fill) return;
+    await tx(db, 'readwrite', (s) => s.put(pad.buffer.slice(0, fill), `${key}:${idx}`));
+    idx++; fill = 0;
+  };
+
+  for (const url of urls) {
+    const net = await fetch(url);
+    if (!net.ok) throw new Error(`${label}: ${net.status}`);
+    const reader = net.body.getReader();
+    const span = total || (+net.headers.get('content-length') || 0) * urls.length;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      got += value.length;
+      let off = 0;
+      while (off < value.length) {
+        const take = Math.min(CHUNK - fill, value.length - off);
+        pad.set(value.subarray(off, off + take), fill);
+        fill += take; off += take;
+        if (fill === CHUNK) await flush();
+      }
+      if (span) post('progress', { label, pct: Math.min(1, got / span) });
+    }
+  }
+  await flush();
+  await tx(db, 'readwrite', (s) => s.put({ total: got, parts: idx, at: Date.now() }, key + ':meta'));
+  return got;
+}
+
+/* المسار الأخير: بلا تخزين لا مفرّ من تجميع الملف في الذاكرة. */
+async function fetchWhole(urls, label, total) {
   const pieces = [];
   let got = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    pieces.push(value);
-    got += value.length;
-    if (total) post('progress', { label, pct: got / total });
+  for (const url of urls) {
+    const net = await fetch(url);
+    if (!net.ok) throw new Error(`${label}: ${net.status}`);
+    const reader = net.body.getReader();
+    const span = total || (+net.headers.get('content-length') || 0) * urls.length;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      pieces.push(value); got += value.length;
+      if (span) post('progress', { label, pct: Math.min(1, got / span) });
+    }
   }
-
   const buf = new Uint8Array(got);
   let at = 0;
   for (const piece of pieces) { buf.set(piece, at); at += piece.length; }
   pieces.length = 0;
-
-  if (db) {
-    try {
-      const chunks = [];
-      for (let i = 0; i < got; i += CHUNK) chunks.push(buf.buffer.slice(i, Math.min(i + CHUNK, got)));
-      await storePut(db, url, chunks, got);
-    } catch { /* التخزين اختياري */ }
-  }
   return buf;
 }
 
-async function isCached(url) {
+async function fetchModel(model, label) {
+  const { key, urls, bytes } = model;
+  let db = null;
+  try { db = await openDB(); } catch { /* بلا تخزين — ينزّل في كل مرة */ }
+
+  if (db) {
+    await sweepOld(db);
+    try {
+      const hit = await storeGet(db, key);
+      if (hit) { post('progress', { label, pct: 1 }); return hit; }
+    } catch { /* تجاهل وأعِد التنزيل */ }
+
+    try {
+      await streamToStore(db, key, urls, label, bytes);
+      const saved = await storeGet(db, key);
+      if (saved) return saved;
+      throw new Error('تخزين ناقص');
+    } catch (e) {
+      try { await storeDrop(db, key); } catch { /* لا بأس */ }
+      if (String(e && e.message).includes(`${label}: `)) throw e;   // الشبكة، لا التخزين
+    }
+  }
+
+  return fetchWhole(urls, label, bytes);
+}
+
+/* النسخة السابقة كانت تخزّن نموذج fp32 بمفتاح عنوانه على HuggingFace.
+   بعد الانتقال إلى fp16 لم يعد يُقرأ، فيبقى ٣٢٤ م.ب معلّقة في تخزين الجهاز.
+   يُحذف مرّة واحدة بهدوء. */
+const OLD_KEYS = ['https://huggingface.co/Neus/GFPGANv1.4/resolve/main/GFPGANv1.4.onnx'];
+let swept = false;
+async function sweepOld(db) {
+  if (swept) return;
+  swept = true;
+  for (const k of OLD_KEYS) {
+    try {
+      const meta = await tx(db, 'readonly', (s) => s.get(k + ':meta'));
+      if (meta) await storeDrop(db, k);
+    } catch { /* التنظيف اختياري */ }
+  }
+}
+
+async function isCached(key) {
   try {
     const db = await openDB();
-    const meta = await tx(db, 'readonly', (s) => s.get(url + ':meta'));
+    const meta = await tx(db, 'readonly', (s) => s.get(key + ':meta'));
     return !!(meta && meta.total);
   } catch { return false; }
 }
@@ -141,14 +208,23 @@ async function initDet() {
   if (self.crossOriginIsolated) {
     ORT.env.wasm.numThreads = Math.min(4, navigator.hardwareConcurrency || 1);
   }
-  det = await makeSession(await fetchModel(new URL('../models/yunet.onnx', self.location).href, 'det'));
+  const url = new URL('../models/yunet.onnx', self.location).href;
+  det = await makeSession(await fetchModel({ key: url, urls: [url], bytes: 0 }, 'det'));
 }
 
 // نموذج الترميم: كبير، يُحمَّل عند الطلب فقط
-async function initGen(modelUrl) {
+async function initGen(model) {
   if (gen) return;
   post('stage', { text: 'تنزيل نموذج ترميم الوجوه' });
-  gen = await makeSession(await fetchModel(modelUrl, 'gen'));
+  /* بايتات النموذج في متغيّر يُفرَّغ فور انتهاء المحرّك من نسخها إلى ذاكرته:
+     يبقى في الذروة نسختان لا ثلاث. */
+  let bytes = await fetchModel(model, 'gen');
+  post('stage', { text: 'تهيئة النموذج' });
+  try {
+    gen = await makeSession(bytes);
+  } finally {
+    bytes = null;
+  }
 }
 
 /* ───────────────────────── كشف الوجوه ───────────────────────── */
@@ -274,7 +350,7 @@ async function run(bmp, opts) {
   await initDet();
   const faces = await detect(bmp, opts.threshold ?? 0.6);
   if (!faces.length) return { faces: [], ms: Math.round(performance.now() - t0), ep };
-  await initGen(opts.modelUrl);
+  await initGen(opts.model);
 
   const cv = new OffscreenCanvas(FACE, FACE);
   const cx = cv.getContext('2d', { willReadFrequently: true });
@@ -331,10 +407,10 @@ self.onmessage = async (e) => {
       await initDet();
       self.postMessage({ id, ok: true, result: { ep, ready: true } });
     } else if (cmd === 'cached') {
-      self.postMessage({ id, ok: true, result: { cached: await isCached(e.data.modelUrl) } });
+      self.postMessage({ id, ok: true, result: { cached: await isCached(e.data.model.key) } });
     } else if (cmd === 'load') {
       await initDet();
-      await initGen(e.data.modelUrl);
+      await initGen(e.data.model);
       self.postMessage({ id, ok: true, result: { ep, ready: true } });
     } else if (cmd === 'detect') {
       await initDet();

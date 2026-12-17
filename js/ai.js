@@ -1,14 +1,27 @@
 // واجهة الذكاء الاصطناعي: تشغيل العامل الخلفي، ثم تركيب الوجوه المرمّمة على الصورة.
 
-// يمكن توجيهه إلى نسخة أخرى (مثلًا fp16 مستضافة ذاتيًا) عبر
-// window.ADASA_MODEL_URL أو ?model=... في العنوان.
-const MODEL_URL = (() => {
+/* النموذج مستضاف في المستودع نفسه بدقّة نصفية (fp16): نصف حجم الأصل
+   بالجودة نفسها (فرق غير مرئيّ، ٦١٫٨ dB). الحجم هو ما يهمّ: نسخة fp32
+   كانت تبلغ بالذاكرة ذروةً تقتل لسان سفاري على الجوال في منتصف التنزيل.
+
+   مقسّم إلى أربعة أجزاء لأن GitHub لا يقبل ملفًا أكبر من ١٠٠ م.ب، ولأن
+   انقطاع الشبكة على الجوال يُضيع جزءًا واحدًا لا التنزيل كلّه.
+
+   ويمكن توجيهه إلى نسخة أخرى عبر ?model=... في العنوان أو
+   window.ADASA_MODEL_URL — عندها يُؤخذ العنوان ملفًا واحدًا. */
+const MODEL = (() => {
+  const one = (u) => ({ key: u, urls: [new URL(u, location.href).href], bytes: 0 });
   try {
     const q = new URLSearchParams(location.search).get('model');
-    if (q) return new URL(q, location.href).href;
-    if (self.ADASA_MODEL_URL) return new URL(self.ADASA_MODEL_URL, location.href).href;
+    if (q) return one(q);
+    if (self.ADASA_MODEL_URL) return one(self.ADASA_MODEL_URL);
   } catch { /* تجاهل */ }
-  return 'https://huggingface.co/Neus/GFPGANv1.4/resolve/main/GFPGANv1.4.onnx';
+  const base = new URL('../models/gfpgan/', import.meta.url).href;
+  return {
+    key: 'gfpgan-1.4-fp16',          // مفتاح التخزين: ثابت لا يتبع العنوان
+    urls: [0, 1, 2, 3].map((i) => `${base}p${i}.bin`),
+    bytes: 170189529,
+  };
 })();
 
 export class FaceAI {
@@ -72,7 +85,7 @@ export class FaceAI {
   /** ينزّل نموذج الترميم مسبقًا (مرة واحدة على الجهاز). */
   async loadModel() {
     await this.init();
-    return this._call('load', { modelUrl: MODEL_URL });
+    return this._call('load', { model: MODEL });
   }
 
   /** هل خُزّن النموذج على الجهاز؟ (حتى لا يبدأ تنزيل كبير بلا إذن) */
@@ -80,7 +93,7 @@ export class FaceAI {
     if (!this.supported) return false;
     try {
       if (!this.worker) this._spawn();
-      const r = await this._call('cached', { modelUrl: MODEL_URL });
+      const r = await this._call('cached', { model: MODEL });
       return r.cached;
     } catch { return false; }
   }
@@ -93,7 +106,7 @@ export class FaceAI {
     await this.init();
     // نسخة للعامل (ImageBitmap تُنقل ولا تُنسخ)
     const copy = await createImageBitmap(bitmap);
-    const r = await this._call('run', { bitmap: copy, opts: { strength, threshold, maxFaces, tone, modelUrl: MODEL_URL } }, [copy]);
+    const r = await this._call('run', { bitmap: copy, opts: { strength, threshold, maxFaces, tone, model: MODEL } }, [copy]);
     if (!r.faces.length) return { bitmap: null, faces: 0, ms: r.ms, ep: r.ep };
 
     const cv = document.createElement('canvas');

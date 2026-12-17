@@ -3,7 +3,7 @@
    نموذج الذكاء الاصطناعي من استعمال أكثر من نواة. GitHub Pages لا يرسل هذه
    الترويسات، فنضيفها هنا — وهذا ما يجعل المعالجة ٣ أضعاف أسرع. */
 
-const V = 'adasa-v8';
+const V = 'adasa-v9';
 const KEEP = (k) => k === V || k.startsWith('adasa-models');
 const FILES = [
   './', './index.html', './css/app.css', './manifest.webmanifest',
@@ -54,7 +54,10 @@ async function handle(req) {
     }
     return Response.error();
   }
-  if (res.ok && new URL(req.url).origin === location.origin) {
+  /* أجزاء النموذج تُحفظ في IndexedDB وحدها. لو خزّنها العامل أيضًا لصار
+     على القرص نسختان (٣٤٠ م.ب) ولتضاعف الضغط على الذاكرة أثناء التنزيل. */
+  const u = new URL(req.url);
+  if (res.ok && u.origin === location.origin && !u.pathname.includes('/models/')) {
     const cp = res.clone();
     caches.open(V).then((c) => c.put(req, cp)).catch(() => {});
   }
