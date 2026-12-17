@@ -69,6 +69,51 @@
     <!-- تلقائي -->
     <div class="panel" data-panel="auto">
       <div id="autoInfo" class="info">—</div>
+
+      <!-- صندوق الوصف: اكتب أو أملِ ما تريده بالعربية -->
+      <div class="say">
+        <div class="say-row">
+          <button id="sayMic" class="mic" type="button" aria-label="أملِ وصفك صوتيًا" title="أملِ وصفك">
+            <svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
+          </button>
+          <input id="sayText" type="text" autocomplete="off" enterkeyhint="go"
+                 placeholder="قل ما تريده… «أدفئها شوي وزد الوضوح»">
+          <button id="sayGo" class="primary" type="button">افهم</button>
+        </div>
+        <div id="sayHints" class="say-hints"></div>
+        <div id="sayOut" class="say-out hidden">
+          <div id="sayBy" class="say-by hidden">من Claude</div>
+          <div id="sayList" class="say-list"></div>
+          <div id="sayNote" class="say-note hidden"></div>
+          <div id="sayUnknown" class="say-unk hidden"></div>
+          <div class="row2">
+            <button id="sayApply" class="primary" type="button">طبّقه</button>
+            <button id="sayCancel" class="ghost" type="button">إلغاء</button>
+          </div>
+        </div>
+        <div class="say-foot">
+          <button id="sayAsk" class="link hidden" type="button">اسأل Claude</button>
+          <button id="sayCfg" class="link" type="button">إعدادات Claude</button>
+        </div>
+
+        <!-- مفتاح Claude: يُدخَل هنا ويبقى في هذا الجهاز وحده -->
+        <div id="sayPanel" class="say-panel hidden">
+          <p class="say-p">المُفسِّر المدمج يعمل دائمًا بلا إنترنت وبلا مفتاح. وإن أدخلتَ
+             مفتاح Claude تولّى هو الجمل التي عجز عنها المدمج.</p>
+          <label class="say-lab" for="sayKey">مفتاح Claude API</label>
+          <input id="sayKey" type="password" autocomplete="off" spellcheck="false"
+                 placeholder="sk-ant-…" dir="ltr">
+          <p class="say-p dim">يُحفظ في هذا المتصفح وحده، ولا يُرسَل إلا إلى
+             api.anthropic.com. امسحه متى شئت. الاستعمال يُحسَب على حسابك.</p>
+          <label class="toggle"><input type="checkbox" id="sayImg"><span></span>أرسل معاينة مصغّرة من الصورة</label>
+          <p class="say-p warn">مطفأة: لا تغادر صورك الجوال. إن شغّلتَها أُرسلت معاينة
+             ٥١٢ بكسل إلى Claude ليرى ما يراه — وهذا استثناءٌ من وعد التطبيق، بعلمك.</p>
+          <div class="row2">
+            <button id="sayKeySave" class="primary" type="button">احفظ</button>
+            <button id="sayKeyDrop" class="ghost" type="button">امسح المفتاح</button>
+          </div>
+        </div>
+      </div>
       <div id="tiltSug" class="sug hidden"></div>
       <div class="seg" id="strength" role="group" aria-label="قوة التعديل"></div>
       <div class="row2">

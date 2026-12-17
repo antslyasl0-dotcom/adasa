@@ -10,6 +10,8 @@ import { openCropper, rectFor } from './cropui.js';
 import { findExif, sanitize, inject, hasGPS, describeExif } from './exif.js';
 import * as HIST from './history.js';
 import * as TASTE from './taste.js';
+import { parse as parseSay, describeOps, EXAMPLES } from './recipe.js';
+import * as CLAUDE from './claude.js';
 
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => [...document.querySelectorAll(s)];
@@ -305,6 +307,240 @@ function applyAuto(withFilter, silent) {
   if (!silent) {
     toast(withFilter ? `ضُبطت + فلتر «${PRESET_BY_ID[S.presetId].name}»` : 'ضُبطت الصورة');
   }
+}
+
+/* ================= الوصف بالكلام ================= */
+
+/* تكتب أو تُملي ما تريده بالعربية، فيُترجَم إلى عمليات على الصورة.
+
+   الترجمة في js/recipe.js: معجم وقواعد، بلا نموذج وبلا إنترنت. وما لا
+   يفهمه يُعرض عليك صريحًا بدل أن يُبتلع بصمت.
+
+   ولا يُطبَّق شيء قبل أن تراه وتوافق — وهذا ما اخترته. */
+
+let sayPlan = null;
+
+function syncSay() {
+  const hints = $('#sayHints');
+  if (hints.childElementCount) return;
+  for (const ex of EXAMPLES) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = ex;
+    b.onclick = () => { $('#sayText').value = ex; sayUnderstand(); };
+    hints.appendChild(b);
+  }
+}
+
+function sayClear() {
+  sayPlan = null;
+  $('#sayOut').classList.add('hidden');
+  $('#sayList').innerHTML = '';
+  $('#sayUnknown').classList.add('hidden');
+  $('#sayNote').classList.add('hidden');
+  $('#sayBy').classList.add('hidden');
+}
+
+/* يعرض خطّةً — من المدمج أو من Claude — بالكلمات قبل التطبيق. */
+function sayShow(plan, fromClaude) {
+  sayPlan = plan;
+  const list = $('#sayList');
+  list.innerHTML = '';
+  for (const t of plan.said) {
+    const sp = document.createElement('span');
+    sp.textContent = t;
+    list.appendChild(sp);
+  }
+  const note = $('#sayNote');
+  note.classList.toggle('hidden', !plan.note);
+  if (plan.note) note.textContent = plan.note;
+  const unk = $('#sayUnknown');
+  unk.classList.toggle('hidden', plan.unknown.length === 0);
+  if (plan.unknown.length) unk.textContent = 'لا يقدر التطبيق على: ' + plan.unknown.join(' · ');
+  $('#sayBy').classList.toggle('hidden', !fromClaude);
+  $('#sayOut').classList.remove('hidden');
+}
+
+/* المدمج أولًا: مجاني وفوري وبلا إنترنت. فإن لم يفهم — أو فهم بعضًا وبقي
+   بعضٌ — وكان ثَمّ مفتاح، سُئل Claude. ولا يُسأل بلا داعٍ: الجملة المفهومة
+   كاملةً لا تُرسَل إلى أحد. */
+async function sayUnderstand() {
+  const text = $('#sayText').value.trim();
+  if (!text) { sayClear(); return; }
+  const r = parseSay(text);
+  const gap = !r.ops.length || r.unknown.length > 0;
+
+  if (!gap) { sayShow({ ops: r.ops, said: r.said, unknown: [], note: '' }, false); return; }
+
+  let told = false;
+  if (CLAUDE.hasKey()) {
+    const res = await sayAskClaude(text, r);
+    if (res.ok) return;
+    told = res.told;
+  }
+
+  if (!r.ops.length) {
+    sayClear();
+    /* إن كان العطل في Claude نفسه فقد قيل سببه؛ لا نُغطّيه برسالة عامّة. */
+    if (!told) {
+      toast(CLAUDE.hasKey()
+        ? 'ما فهمتها، ولا Claude.'
+        : 'ما فهمت هذه. جرّب «أدفئها شوي»، أو أدخل مفتاح Claude من الإعدادات.');
+    }
+    return;
+  }
+  sayShow({ ops: r.ops, said: r.said, unknown: r.unknown, note: '' }, false);
+}
+
+/* السؤال الصريح: زرّ «اسأل Claude» يتجاوز المدمج ولو فهم. */
+async function sayAskNow() {
+  const text = $('#sayText').value.trim();
+  if (!text) return;
+  if (!CLAUDE.hasKey()) { sayCfgToggle(true); return; }
+  const res = await sayAskClaude(text);
+  if (!res.ok && !res.told) toast('ما فهم Claude هذه الجملة.');
+}
+
+let sayBusy = false;
+
+/* يعيد { ok, told }: ok أن خطّةً عُرضت، told أن سبب الإخفاق قد أُبلغ. */
+async function sayAskClaude(text) {
+  if (sayBusy) return { ok: false, told: false };
+  sayBusy = true;
+  const go = $('#sayGo');
+  const was = go.textContent;
+  go.textContent = 'أسأل Claude…';
+  go.disabled = true;
+  try {
+    let img = null;
+    if (CLAUDE.sendsImage() && S.src) {
+      try { img = await CLAUDE.previewOf($('#view')); } catch { img = null; }
+    }
+    const res = await CLAUDE.ask(text, {
+      base: S.base, presetId: S.presetId, presetAmt: S.presetAmt, faces: S.aiFaces,
+    }, img);
+    if (!res.ops.length && !res.unknown.length) return { ok: false, told: false };
+    sayShow({
+      ops: res.ops,
+      said: describeOps(res.ops),
+      unknown: res.unknown,
+      note: res.note,
+    }, true);
+    return { ok: true, told: false };
+  } catch (e) {
+    const msg = (e && e.message) || 'تعذّر سؤال Claude';
+    const told = msg !== 'لا مفتاح';
+    if (told) toast(msg);
+    /* نترك المدمج يتكلّم إن كان عنده شيء. */
+    return { ok: false, told };
+  } finally {
+    sayBusy = false;
+    go.textContent = was;
+    go.disabled = false;
+  }
+}
+
+/* ─────────── لوحة المفتاح ─────────── */
+
+function syncSayCfg() {
+  const on = CLAUDE.hasKey();
+  $('#sayAsk').classList.toggle('hidden', !on);
+  $('#sayCfg').textContent = on ? 'Claude: مفعّل' : 'إعدادات Claude';
+  $('#sayImg').checked = CLAUDE.sendsImage();
+  if (on) $('#sayKey').placeholder = 'محفوظ — اكتب مفتاحًا جديدًا لتبديله';
+}
+
+function sayCfgToggle(force) {
+  const panel = $('#sayPanel');
+  const show = force === true ? true : panel.classList.contains('hidden');
+  panel.classList.toggle('hidden', !show);
+  if (show) $('#sayKey').focus();
+}
+
+/* يطبّق الخطة على الحالة الحالية. الدفعات تُضاف إلى ما هو قائم لا تستبدله،
+   فـ«أدفئها شوي» مرّتين تُدفّئ مرّتين — وهو ما يتوقّعه من يقولها. */
+async function sayApply() {
+  if (!sayPlan) return;
+  pushUndo();
+  let touchedLook = false, cropOp = null, level = false;
+
+  for (const op of sayPlan.ops) {
+    if (op.kind === 'param') {
+      const def = PARAM_BY_ID[op.id];
+      if (!def) continue;
+      S.base[op.id] = op.set === 0 ? 0 : clamp((S.base[op.id] || 0) + op.delta, def.min, def.max);
+      touchedLook = true;
+    } else if (op.kind === 'mood') {
+      for (const id of Object.keys(op.set)) {
+        const def = PARAM_BY_ID[id];
+        if (!def) continue;
+        S.base[id] = clamp((S.base[id] || 0) + op.set[id], def.min, def.max);
+      }
+      touchedLook = true;
+    } else if (op.kind === 'preset') {
+      S.presetId = op.id;
+      S.presetAmt = op.amt;
+      $('#presetAmt').value = Math.round(op.amt * 100);
+      $('#presetAmtV').textContent = ar(Math.round(op.amt * 100)) + '٪';
+      touchedLook = true;
+    } else if (op.kind === 'crop') {
+      cropOp = op.preset;
+    } else if (op.kind === 'straighten') {
+      level = true;
+    }
+  }
+
+  if (touchedLook) { buildSliders(); markThumbs(); draw(); }
+  if (level) straighten();
+  if (cropOp) applyPlat(cropOp);
+
+  toast('طُبّق: ' + (sayPlan.said.join(' · ') || 'لا شيء'));
+  $('#sayText').value = '';
+  sayClear();
+}
+
+/* ─────────── الإملاء الصوتي ───────────
+
+   تعرّف المتصفح على الكلام، لا نموذج عندنا. غير متاح في كل متصفح، فيُخفى
+   الزرّ حيث لا يعمل بدل أن يَعِد بما لا يفي. */
+let rec = null, recOn = false;
+
+function sayMicSupported() {
+  return !!(self.SpeechRecognition || self.webkitSpeechRecognition);
+}
+
+function sayMicToggle() {
+  const btn = $('#sayMic');
+  if (recOn && rec) { rec.stop(); return; }
+  const Rec = self.SpeechRecognition || self.webkitSpeechRecognition;
+  if (!Rec) return;
+  try {
+    rec = new Rec();
+  } catch { toast('تعذّر فتح الميكروفون'); return; }
+  rec.lang = 'ar-SA';
+  rec.interimResults = true;
+  rec.continuous = false;
+  rec.onstart = () => { recOn = true; btn.classList.add('on'); $('#sayText').placeholder = 'أسمعك…'; };
+  rec.onresult = (e) => {
+    let text = '';
+    for (let i = 0; i < e.results.length; i++) text += e.results[i][0].transcript;
+    $('#sayText').value = text.trim();
+  };
+  rec.onerror = (e) => {
+    recOn = false; btn.classList.remove('on');
+    if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
+      toast('الميكروفون ممنوع. اسمح به من إعدادات المتصفح.');
+    } else if (e.error !== 'aborted' && e.error !== 'no-speech') {
+      toast('تعذّر الإملاء الصوتي — اكتب وصفك.');
+    }
+  };
+  rec.onend = () => {
+    recOn = false;
+    btn.classList.remove('on');
+    $('#sayText').placeholder = 'قل ما تريده… «أدفئها شوي وزد الوضوح»';
+    if ($('#sayText').value.trim()) sayUnderstand();
+  };
+  try { rec.start(); } catch { /* بدأ مرّتين */ }
 }
 
 /* ================= ترميم الوجوه بالذكاء الاصطناعي ================= */
@@ -618,6 +854,25 @@ function buildQuickPlats() {
     b.onclick = () => openCrop(p.id);
     el.appendChild(b);
   }
+}
+
+/* قصّ على مقاس منصّة بلا فتح الأداة: أكبر مستطيل بتلك النسبة يسع داخل
+   الصورة، في وسطها، بالزاوية الحالية. يُستعمل حين يطلبه المستخدم بالكلام —
+   فقد وافق على الخطة، ولا معنى لأن يوافق مرّتين. والأداة تبقى متاحة لمن
+   أراد أن يزيح الإطار بيده. */
+async function applyPlat(id) {
+  const pl = PLATFORMS.find((x) => x.id === id);
+  if (!pl || !S.src) return;
+  const W = S.src.width, H = S.src.height;
+  const angle = (S.crop && S.crop.angle) || 0;
+  const vw = 1000, vh = Math.round(vw / pl.r);
+  const v = { scale: minScale(W, H, vw, vh, angle), tx: 0, ty: 0, angle };
+  const r = toRect(W, H, vw, vh, v);
+  await setCrop({
+    nx: r.cx / W, ny: r.cy / H, nw: r.w / W, nh: r.h / H, angle,
+    cap: { w: pl.w, h: pl.h }, aspectId: null, platformId: pl.id,
+    view: null, previewW: 0, previewH: 0,
+  }, `قُصّت لـ«${pl.name}»`);
 }
 
 /* تسوية الأفق بزرّ واحد: تدوير بأقلّ تكبير يُبقي الإطار ممتلئًا */
@@ -1064,6 +1319,41 @@ function init() {
   };
 
   $('#btnAiRun').onclick = () => applyAI();
+
+  /* صندوق الوصف */
+  syncSay();
+  $('#sayGo').onclick = sayUnderstand;
+  $('#sayText').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); sayUnderstand(); } };
+  $('#sayText').oninput = () => { if (sayPlan) sayClear(); };
+  $('#sayApply').onclick = sayApply;
+  $('#sayCancel').onclick = () => { sayClear(); $('#sayText').value = ''; };
+  if (sayMicSupported()) $('#sayMic').onclick = sayMicToggle;
+  else $('#sayMic').hidden = true;
+
+  syncSayCfg();
+  $('#sayCfg').onclick = () => sayCfgToggle();
+  $('#sayAsk').onclick = sayAskNow;
+  $('#sayImg').onchange = (e) => {
+    CLAUDE.setSendsImage(e.target.checked);
+    if (e.target.checked) toast('ستُرسَل معاينة مصغّرة مع كل سؤال لـ Claude.');
+  };
+  $('#sayKeySave').onclick = () => {
+    const v = $('#sayKey').value.trim();
+    if (!v) { toast('اكتب المفتاح أولًا.'); return; }
+    if (!/^sk-ant-/.test(v)) { toast('هذا لا يشبه مفتاح Claude (يبدأ بـ sk-ant-).'); return; }
+    CLAUDE.setKey(v);
+    $('#sayKey').value = '';
+    syncSayCfg();
+    $('#sayPanel').classList.add('hidden');
+    toast('حُفظ المفتاح في هذا الجهاز.');
+  };
+  $('#sayKeyDrop').onclick = () => {
+    CLAUDE.setKey('');
+    $('#sayKey').value = '';
+    $('#sayKey').placeholder = 'sk-ant-…';
+    syncSayCfg();
+    toast('مُسِح المفتاح.');
+  };
 
   $('#btnCrop').onclick = () => openCrop(null);
   $('#btnCropClear').onclick = () => setCrop(null, 'عاد الإطار الكامل');

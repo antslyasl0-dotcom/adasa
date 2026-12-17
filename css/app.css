@@ -190,3 +190,90 @@ input[type=range].g-tint::-webkit-slider-runnable-track{background:linear-gradie
 .ai-head b { flex: 1 1 auto; min-width: 0; }
 .ai-head .ai-state { flex: 1 1 100%; text-align: start; }
 #btnAiRun { margin-bottom: 8px; }
+
+/* ============ صندوق الوصف بالكلام ============ */
+.say { margin: 10px 0 4px; }
+.say-row { display: flex; gap: 8px; align-items: center; }
+.say-row input {
+  flex: 1 1 auto; min-width: 0; height: 44px; padding: 0 12px;
+  border-radius: 12px; border: 1px solid var(--line, #2a2a2e);
+  background: var(--card, #17171a); color: inherit;
+  font: inherit; font-size: 15px; text-align: start;
+}
+.say-row input::placeholder { color: #6e6e76; }
+.say-row input:focus { outline: none; border-color: var(--accent, #4f9bff); }
+.say-row .primary { height: 44px; padding: 0 16px; flex: 0 0 auto; }
+.mic {
+  flex: 0 0 auto; width: 44px; height: 44px; border-radius: 12px;
+  border: 1px solid var(--line, #2a2a2e); background: var(--card, #17171a);
+  display: grid; place-items: center; color: inherit;
+}
+.mic svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; }
+.mic.on { background: #b3261e; border-color: #b3261e; color: #fff; animation: micPulse 1.3s ease-in-out infinite; }
+.mic[hidden] { display: none; }
+@keyframes micPulse { 50% { opacity: .55; } }
+@media (prefers-reduced-motion: reduce) { .mic.on { animation: none; } }
+
+.say-hints { display: flex; gap: 6px; overflow-x: auto; padding: 8px 0 2px; scrollbar-width: none; }
+.say-hints::-webkit-scrollbar { display: none; }
+.say-hints button {
+  flex: 0 0 auto; padding: 6px 11px; border-radius: 999px; font-size: 13px;
+  border: 1px solid var(--line, #2a2a2e); background: transparent; color: #9a9aa2;
+}
+.say-out {
+  margin-top: 10px; padding: 11px; border-radius: 12px;
+  background: var(--card, #17171a); border: 1px solid var(--line, #2a2a2e);
+}
+.say-list { display: flex; flex-wrap: wrap; gap: 6px; }
+.say-list span {
+  padding: 5px 10px; border-radius: 999px; font-size: 13px;
+  background: rgba(79,155,255,.14); color: #9ec5ff;
+}
+.say-unk { margin-top: 8px; font-size: 13px; color: #c9a227; line-height: 1.6; }
+.say-out .row2 { margin-top: 10px; }
+
+/* ─────────── إعدادات Claude داخل صندوق الوصف ─────────── */
+
+.say-foot {
+  display: flex; gap: 14px; align-items: center;
+  margin-top: 8px;
+}
+.say-foot .link { font-size: 13px; }
+#sayAsk { color: var(--accent); font-weight: 600; }
+
+.say-by {
+  display: inline-block;
+  font-size: 11px; font-weight: 700;
+  color: #0b0b0d; background: var(--accent);
+  padding: 2px 8px; border-radius: 999px;
+  margin-bottom: 8px;
+}
+.say-note {
+  font-size: 13px; line-height: 1.6;
+  color: var(--dim); margin-top: 8px;
+}
+
+.say-panel {
+  margin-top: 10px; padding: 12px;
+  border: 1px solid var(--line); border-radius: 12px;
+  background: var(--panel2);
+}
+.say-panel .say-p {
+  font-size: 12.5px; line-height: 1.7; color: var(--dim); margin: 0 0 10px;
+}
+.say-panel .say-p.dim { color: var(--dim2); }
+.say-panel .say-p.warn { color: #e0a24a; }
+.say-lab {
+  display: block; font-size: 12px; color: var(--dim2); margin-bottom: 5px;
+}
+#sayKey {
+  width: 100%; box-sizing: border-box;
+  background: var(--bg); color: var(--fg);
+  border: 1px solid var(--line); border-radius: 10px;
+  padding: 10px 12px; font-size: 14px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  margin-bottom: 10px;
+}
+#sayKey:focus { outline: none; border-color: var(--accent); }
+.say-panel .toggle { margin: 4px 0 2px; }
+.say-panel .row2 { margin-top: 12px; }
