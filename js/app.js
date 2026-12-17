@@ -8,6 +8,7 @@ import { PLATFORMS, minScale, toRect, outputSize, drawRect } from './crop.js';
 import { detectTilt, worthSuggesting } from './tilt.js';
 import { openCropper, rectFor } from './cropui.js';
 import { findExif, sanitize, inject, hasGPS, describeExif } from './exif.js';
+import * as HIST from './history.js';
 
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => [...document.querySelectorAll(s)];
@@ -27,6 +28,7 @@ const S = {
      orig هو «قبل» بنفس إطار bitmap. */
   src: null, aiFull: null, orig: null, crop: null, tilt: null,
   exif: null, hadGPS: false,
+  histId: null, histTs: 0, restoring: false, histScratch: null,
 };
 
 /* ================= دمج الطبقتين ================= */
@@ -83,6 +85,7 @@ function draw() {
     if (!S.engine || !S.bitmap) return;
     try { S.engine.render(effective(), S.compare ? 0 : 1); }
     catch (e) { toast('تعذّر الرسم: ' + e.message); }
+    if (!S.compare) touchHistory();
   });
 }
 
@@ -100,8 +103,9 @@ function fitCanvas() {
 }
 
 /* ================= فتح صورة ================= */
-async function loadFile(file) {
+async function loadFile(file, restore) {
   spin(true);
+  S.restoring = !!restore;
   try {
     S.name = (file.name || 'adasa').replace(/\.[^.]+$/, '');
 
@@ -130,7 +134,8 @@ async function loadFile(file) {
     for (const old of new Set([S.src, S.aiFull, S.orig, S.bitmap])) {
       if (old && old !== bmp && old.close) old.close();
     }
-    S.src = bmp; S.aiFull = null; S.crop = null; S.tilt = null;
+    S.src = bmp; S.aiFull = null; S.tilt = null;
+    S.crop = (restore && restore.crop) || null;
     S.bitmap = bmp; S.orig = bmp; S.iw = bmp.width; S.ih = bmp.height;
 
     $('#welcome').classList.add('hidden');
@@ -140,6 +145,17 @@ async function loadFile(file) {
       const c = document.createElement('canvas'); c.width = 8; c.height = 8;
       S.thumbEngine = new Engine(c);
       S.thumbScratch = document.createElement('canvas');
+    }
+
+    /* السجلّ: الهويّة تُضبط قبل أول رسم حتى لا تُكتب فوق سابقتها.
+       الأصل يُكتب مرّة، والحالة تُكتب كلّما سكنت اليد. */
+    if (restore) {
+      S.histId = restore.id;
+      S.histTs = restore.ts || Date.now();
+    } else {
+      S.histId = HIST.newId();
+      S.histTs = Date.now();
+      HIST.putFile(S.histId, file).catch(() => {});
     }
 
     /* التحليل */
@@ -164,11 +180,18 @@ async function loadFile(file) {
     syncUndo();
     buildSliders();
     draw();
-    /* تطبيق التصحيح مباشرة — هذا ما طلبه المستخدم: زرّ واحد وخلاص */
-    applyAuto(false, true);
+    if (restore) {
+      applyState(restore.state);
+      toast('عُدنا إلى حيث تركت');
+    } else {
+      /* تطبيق التصحيح مباشرة — هذا ما طلبه المستخدم: زرّ واحد وخلاص */
+      applyAuto(false, true);
+    }
     syncAI();
     /* ثم يأتي الذكاء الاصطناعي فوقه، إن كان النموذج محمّلًا */
     if (S.aiOn && S.aiFaces > 0 && await S.ai.cached()) applyAI();
+    S.restoring = false;
+    touchHistory();
   } catch (e) {
     toast('تعذّر فتح الصورة: ' + e.message);
   } finally { spin(false); }
@@ -342,6 +365,116 @@ function aiRestrength() {
       rebuildCrop().then(() => { syncSave(); aiState('متوقف'); });
     } else applyAI();
   }, 260);
+}
+
+/* ================= السجلّ ================= */
+function currentState() {
+  return {
+    base: S.base, presetId: S.presetId, presetAmt: S.presetAmt,
+    crop: S.crop, strength: S.strength, quality: S.quality,
+    aiAmt: S.aiAmt, aiOn: S.aiOn,
+  };
+}
+
+function applyState(st) {
+  if (!st) return;
+  const d = defaults();
+  S.base = { ...d, ...st.base, hsl: { ...d.hsl, ...(st.base && st.base.hsl) } };
+  S.presetId = st.presetId || null;
+  S.presetAmt = st.presetAmt == null ? 1 : st.presetAmt;
+  S.strength = st.strength || 'balanced';
+  S.quality = st.quality || 'high';
+  S.aiAmt = st.aiAmt == null ? 0.75 : st.aiAmt;
+  S.aiOn = st.aiOn !== false;
+
+  $('#presetAmt').value = Math.round(S.presetAmt * 100);
+  $('#presetAmtV').textContent = ar(Math.round(S.presetAmt * 100)) + '٪';
+  $('#aiAmt').value = Math.round(S.aiAmt * 100);
+  $('#aiAmtV').textContent = ar(Math.round(S.aiAmt * 100)) + '٪';
+  $('#tglSkin').checked = (S.base.skin || 0) > 0;
+  const sName = (STRENGTHS.find((x) => x.id === S.strength) || {}).name;
+  $$('#strength button').forEach((b) => b.classList.toggle('on', b.textContent === sName));
+  const qName = (QUALITIES.find((x) => x.id === S.quality) || {}).name;
+  $$('#quality button').forEach((b) => b.classList.toggle('on', b.textContent === qName));
+
+  buildCats(); buildSliders(); markThumbs(); syncInfo(); draw();
+}
+
+/* مصغّرة من المظهر الحالي، بمحرّك المصغّرات نفسه */
+async function histThumb() {
+  try {
+    const k = 220 / Math.max(S.iw, S.ih);
+    const w = Math.max(2, Math.round(S.iw * Math.min(1, k)));
+    const h = Math.max(2, Math.round(S.ih * Math.min(1, k)));
+    if (!S.histScratch) S.histScratch = document.createElement('canvas');
+    S.thumbEngine.renderToCanvas(effective(), w, h, S.histScratch);
+    return await new Promise((r) => S.histScratch.toBlob(r, 'image/jpeg', 0.78));
+  } catch { return null; }
+}
+
+let histTimer = 0;
+function touchHistory() {
+  if (!S.histId || S.restoring) return;
+  clearTimeout(histTimer);
+  histTimer = setTimeout(async () => {
+    if (!S.histId) return;
+    const thumb = await histThumb();
+    await HIST.putItem({
+      id: S.histId, ts: Date.now(), name: S.name,
+      w: S.iw, h: S.ih, thumb, state: currentState(),
+    });
+    buildRecent();
+  }, 1400);
+}
+
+let recentURLs = [];
+async function buildRecent() {
+  const row = $('#recentRow'), box = $('#recent');
+  const items = await HIST.list();
+  for (const u of recentURLs) URL.revokeObjectURL(u);
+  recentURLs = [];
+  row.innerHTML = '';
+  box.classList.toggle('hidden', items.length === 0);
+  for (const it of items) {
+    const d = document.createElement('div');
+    d.className = 'rc';
+    const im = document.createElement('img');
+    im.alt = it.name || 'صورة';
+    im.decoding = 'async';
+    if (it.thumb) { const u = URL.createObjectURL(it.thumb); recentURLs.push(u); im.src = u; }
+    const cap = document.createElement('span');
+    cap.textContent = HIST.when(it.ts);
+    d.append(im, cap);
+    d.onclick = () => resume(it);
+    row.appendChild(d);
+  }
+}
+
+/* العودة إلى شاشة البداية: الحالة محفوظة في السجلّ، فلا يضيع شيء */
+function goHome() {
+  clearTimeout(histTimer);
+  if (S.histId && !S.restoring) {
+    histThumb().then((thumb) => HIST.putItem({
+      id: S.histId, ts: Date.now(), name: S.name, w: S.iw, h: S.ih,
+      thumb, state: currentState(),
+    })).then(buildRecent);
+  }
+  $('#editor').classList.add('hidden');
+  $('#welcome').classList.remove('hidden');
+  buildRecent();
+}
+
+async function resume(item) {
+  spin(true);
+  try {
+    const blob = await HIST.getFile(item.id);
+    if (!blob) { toast('تعذّر العثور على أصل هذه الصورة'); await HIST.remove(item.id); buildRecent(); return; }
+    const f = new File([blob], (item.name || 'adasa') + '.jpg', { type: blob.type || 'image/jpeg' });
+    await loadFile(f, { id: item.id, ts: item.ts, state: item.state, crop: item.state && item.state.crop });
+    S.name = item.name || S.name;
+  } catch (e) {
+    toast('تعذّر الاستئناف: ' + e.message);
+  } finally { spin(false); }
 }
 
 /* ================= لوحة القصّ ================= */
@@ -774,7 +907,12 @@ function initCompare() {
 
 function init() {
   $('#btnPick').onclick = () => $('#file').click();
-  $('#btnNew').onclick = () => $('#file').click();
+  /* صورة أخرى: إلى شاشة البداية إن كان فيها سجلّ يُستأنف، وإلا إلى المنتقي */
+  $('#btnNew').onclick = async () => {
+    const items = await HIST.list();
+    if (items.length) goHome();
+    else $('#file').click();
+  };
   $('#file').onchange = (e) => { const f = e.target.files[0]; if (f) loadFile(f); e.target.value = ''; };
   $('#btnUndo').onclick = popUndo;
   $('#btnAuto').onclick = () => applyAuto(false);
@@ -827,8 +965,16 @@ function init() {
     else if (d.type === 'stage') aiState(d.text, 'busy');
   };
 
+  $('#btnHistClear').onclick = async () => {
+    await HIST.clear();
+    S.histId = null;
+    buildRecent();
+    toast('مُسح السجلّ');
+  };
+
   initSegments();
   initCompare();
+  buildRecent();
   buildCats();
   buildEditTabs();
   /* ارتفاع اللوحة يتغيّر مع محتواها، فيتغيّر المسرح بعد أن يكون
