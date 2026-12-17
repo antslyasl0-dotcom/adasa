@@ -3,7 +3,7 @@
    نموذج الذكاء الاصطناعي من استعمال أكثر من نواة. GitHub Pages لا يرسل هذه
    الترويسات، فنضيفها هنا — وهذا ما يجعل المعالجة ٣ أضعاف أسرع. */
 
-const V = 'adasa-v7';
+const V = 'adasa-v8';
 const KEEP = (k) => k === V || k.startsWith('adasa-models');
 const FILES = [
   './', './index.html', './css/app.css', './manifest.webmanifest',
@@ -15,6 +15,10 @@ const FILES = [
   './icons/icon-192.png', './icons/icon-512.png', './icons/icon-180.png', './icons/icon-maskable.png',
 ];
 
+/* skipWaiting يُبقي الإصلاحات تصل سريعًا. ما كان يُفسد التجربة ليس هو،
+   بل سطر location.reload() في الصفحة: كان يستجيب لـ controllerchange
+   فتُعيد الصفحة تحميل نفسها — وربّما والمستخدم داخل معرض الصور، فتضيع
+   صورته ويعود إلى البداية. حُذف ذلك السطر، فلم يبقَ للاستيلاء أثر مرئيّ. */
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(V).then((c) => c.addAll(FILES)).then(() => self.skipWaiting()));
 });

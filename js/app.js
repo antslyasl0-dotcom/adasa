@@ -1058,19 +1058,14 @@ function init() {
   window.addEventListener('orientationchange', () => setTimeout(() => { if (S.bitmap) { fitCanvas(); draw(); } }, 250));
 
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('sw.js').then(() => {
-      /* عامل الخدمة يضيف ترويسات العزل؛ تحتاج إعادة تحميل واحدة لتسري،
-         وعندها يستعمل النموذج أكثر من نواة (أسرع بثلاثة أضعاف). */
-      if (self.crossOriginIsolated || sessionStorage.getItem('adasa-coi')) return;
-      /* لا نُعيد التحميل أبدًا بعد اختيار صورة — تُفقد. تسري الترويسات في الزيارة التالية. */
-      const go = () => {
-        if (S.bitmap) return;
-        try { sessionStorage.setItem('adasa-coi', '1'); } catch {}
-        location.reload();
-      };
-      if (navigator.serviceWorker.controller) go();
-      else navigator.serviceWorker.addEventListener('controllerchange', go, { once: true });
-    }).catch(() => {});
+    /* عامل الخدمة يضيف ترويسات العزل، فيستعمل النموذج أكثر من نواة.
+       لا تسري إلا على صفحة حمّلها هو، ولذلك كانت هنا إعادة تحميل واحدة.
+
+       حُذفت: إعادة التحميل كانت تقع أحيانًا ومعرض الصور مفتوح، فتضيع
+       الصورة قبل أن تصل ويعود المستخدم إلى البداية. العزل يسري وحده في
+       الزيارة التالية بلا إعادة تحميل، وثمنه أن الزيارة الأولى وحدها
+       تعمل بنواة واحدة. صورة المستخدم أغلى من ثوانٍ في أول مرة. */
+    navigator.serviceWorker.register('sw.js').catch(() => {});
   }
 }
 init();
