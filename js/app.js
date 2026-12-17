@@ -7,6 +7,7 @@ import { FaceAI } from './ai.js';
 import { PLATFORMS, minScale, toRect, outputSize, drawRect } from './crop.js';
 import { detectTilt, worthSuggesting } from './tilt.js';
 import { openCropper, rectFor } from './cropui.js';
+import { findExif, sanitize, inject, hasGPS, describeExif } from './exif.js';
 
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => [...document.querySelectorAll(s)];
@@ -25,6 +26,7 @@ const S = {
   /* سلسلة الصور: src ← (ذكاء اصطناعي) aiFull ← (قصّ) bitmap.
      orig هو «قبل» بنفس إطار bitmap. */
   src: null, aiFull: null, orig: null, crop: null, tilt: null,
+  exif: null, hadGPS: false,
 };
 
 /* ================= دمج الطبقتين ================= */
@@ -102,6 +104,14 @@ async function loadFile(file) {
   spin(true);
   try {
     S.name = (file.name || 'adasa').replace(/\.[^.]+$/, '');
+
+    /* بيانات الأصل: تُقرأ مرّة ويُحتفظ بالمقطع وحده (٦٤ ك.ب على الأكثر) */
+    S.exif = null; S.hadGPS = false;
+    try {
+      S.exif = findExif(new Uint8Array(await file.arrayBuffer()));
+      S.hadGPS = hasGPS(S.exif);
+    } catch { /* البيانات تحسين لا شرط */ }
+
     let bmp;
     try { bmp = await createImageBitmap(file, { imageOrientation: 'from-image' }); }
     catch { bmp = await createImageBitmap(file); }
@@ -642,6 +652,16 @@ function syncSave() {
   const pl = S.crop && S.crop.platformId ? PLATFORMS.find((p) => p.id === S.crop.platformId) : null;
   $('#saveInfo').textContent = `${ar(e.w)} × ${ar(e.h)} بكسل` + (pl ? ` · مقاس ${pl.name}` : '');
   $('#quality').classList.toggle('dim', e.fixed);
+
+  const note = $('#exifNote');
+  if (!S.exif) {
+    note.textContent = 'لا بيانات EXIF في الأصل — لن يُضاف شيء.';
+  } else {
+    const info = describeExif(S.exif);
+    const kept = [info && info.cam, info && info.date].filter(Boolean).join(' · ');
+    note.textContent = (kept ? `تُحفظ بيانات الأصل (${kept}) و` : 'تُحفظ بيانات الأصل و')
+      + (S.hadGPS ? 'يُحذف موقع الالتقاط.' : 'لا موقع فيها أصلًا.');
+  }
 }
 
 async function exportBlob() {
@@ -649,7 +669,19 @@ async function exportBlob() {
   const out = document.createElement('canvas');
   S.engine.renderToCanvas(effective(), ow, oh, out);
   fitCanvas(); draw();   // استعادة المعاينة
-  return new Promise((res) => out.toBlob((b) => res({ blob: b, w: ow, h: oh }), 'image/jpeg', 0.94));
+  let blob = await new Promise((res) => out.toBlob(res, 'image/jpeg', 0.94));
+
+  /* أعِد بيانات الأصل بلا موقع ولا مصغّرة */
+  if (S.exif && blob) {
+    try {
+      const clean = sanitize(S.exif, { width: ow, height: oh });
+      if (clean) {
+        const bytes = inject(new Uint8Array(await blob.arrayBuffer()), clean);
+        blob = new Blob([bytes], { type: 'image/jpeg' });
+      }
+    } catch { /* الصورة أهمّ من بياناتها */ }
+  }
+  return { blob, w: ow, h: oh };
 }
 
 async function doShare() {
