@@ -203,7 +203,9 @@ export class Engine {
     gl.uniform1i(this.loc(this.pMain, 'uBlur'), 1);
     gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, this.curveTex);
     gl.uniform1i(this.loc(this.pMain, 'uCurve'), 2);
-    gl.uniform2f(this.loc(this.pMain, 'uTexel'), 1 / this.imgW, 1 / this.imgH);
+    // نصف قطر التفاصيل بمقياس ما يُعرض على الشاشة: لو حُسب على الصورة
+    // الكاملة لوقع الشحذ بين نقاط العيّنة فلا يُرى في المعاينة إطلاقًا.
+    gl.uniform2f(this.loc(this.pMain, 'uTexel'), 1 / this.canvas.width, 1 / this.canvas.height);
     gl.uniform2f(this.loc(this.pMain, 'uBlurTexel'), this.blurTexel[0], this.blurTexel[1]);
     gl.uniform4f(this.loc(this.pMain, 'uTile'), 0, 0, 1, 1);
     gl.uniform1f(this.loc(this.pMain, 'uSplit'), splitX);

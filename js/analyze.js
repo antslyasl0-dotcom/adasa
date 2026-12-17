@@ -249,21 +249,25 @@ export function autoParams(s, strength = 'balanced', opts = {}) {
   o.temp = clampR(s.castWarmNeeded * wbK * k, -0.45, 0.45);
   o.tint = clampR(-s.castTintNeeded * wbK * 0.8 * k, -0.35, 0.35);
 
-  /* 7 — الضباب والوضوح */
-  o.dehaze = clampR((s.isHazy ? 0.2 : 0) * k + (s.scene === 'nature' ? 0.05 : 0), 0, 0.45);
-  o.clarity = clampR((s.hasFace ? 0.04 : 0.11) * k, 0, 0.32);
-  o.texture = clampR((s.hasFace ? -0.05 : 0.05) * k, -0.2, 0.22);
+  /* 7 — الضباب والوضوح والملمس: التباين المحلي هو ما تقرأه العين «جودة» */
+  o.dehaze = clampR(((s.isHazy ? 0.2 : 0.04) + (s.scene === 'nature' ? 0.06 : 0)) * k, 0, 0.45);
+  const soft = clampR((0.17 - s.sharpness) * 2.2, 0, 0.45);   // كلّما نعُمت الصورة زاد التعويض
+  o.clarity = clampR(((s.hasFace ? 0.08 : 0.17) + soft * 0.45) * k, 0, 0.45);
+  o.texture = clampR(((s.hasFace ? -0.04 : 0.11) + soft * 0.25) * k, -0.2, 0.35);
 
   /* 8 — التفاصيل: التشويش يُقاس في المناطق المسطّحة، والحدّة تُخفَّض كلّما زاد التنعيم */
   let dn = s.noise > 0.012 ? (s.noise - 0.012) * 11 : 0;
   if (s.isDark) dn = Math.max(dn, 0.16);
   o.denoise = clampR(dn * k, 0, 0.5);
-  const sharpNeed = s.isBlurry ? 0.1 : clampR((0.055 - s.sharpness) * 4 + 0.2, 0.12, 0.45);
-  o.sharpen = clampR(sharpNeed * k * (1 - o.denoise * 0.55), 0, 0.55);
+  // كل صورة رقمية تحتاج شحذ إخراج، حتى الحادّة أصلًا — والناعمة تحتاج أكثر.
+  // الضبابية الشديدة وحدها يُخفَّض لها الشحذ كي لا يتحوّل إلى هالات.
+  const sharpNeed = s.isBlurry ? 0.16 : clampR(0.46 - s.sharpness * 1.0, 0.3, 0.5);
+  o.sharpen = clampR(sharpNeed * k * (1 - o.denoise * 0.5), 0, 0.65);
 
   /* 9 — اللون */
-  o.vibrance = clampR((0.3 - s.meanSat) * 0.8 * k, 0, 0.4);
-  o.saturation = clampR(s.meanSat > 0.45 ? -(s.meanSat - 0.45) * 0.5 * k : 0, -0.18, 0.06);
+  // تشبّع الصورة الحقيقية ٠٫٣–٠٫٨، فالعتبة القديمة (٠٫٣) كانت تُصفّر الحيوية دائمًا
+  o.vibrance = clampR((0.64 - s.meanSat) * 0.62 * k, 0.05, 0.42);
+  o.saturation = clampR(s.meanSat > 0.6 ? -(s.meanSat - 0.6) * 0.45 * k : 0, -0.18, 0.06);
 
   /* 10 — لمسات المشهد */
   if (s.scene === 'nature' && s.skyTop > 0.18) {
