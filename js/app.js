@@ -4,6 +4,9 @@ import { PANELS, BANDS, PARAM_BY_ID, defaults } from './params.js';
 import { PRESETS, PRESET_BY_ID, CATEGORIES, presetsOf } from './presets.js';
 import { analyze, autoParams, suggestPreset, describe, STRENGTHS, SCENE_NAMES } from './analyze.js';
 import { FaceAI } from './ai.js';
+import { PLATFORMS, minScale, toRect, outputSize, drawRect } from './crop.js';
+import { detectTilt, worthSuggesting } from './tilt.js';
+import { openCropper, rectFor } from './cropui.js';
 
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => [...document.querySelectorAll(s)];
@@ -18,7 +21,10 @@ const S = {
   stats: null, strength: 'balanced', quality: 'high',
   mode: 'auto', editTab: 'light', band: 'red',
   undo: [], compare: false, thumbsFor: null,
-  ai: null, aiOn: true, aiAmt: 0.75, aiFaces: 0, aiBusy: false, orig: null,
+  ai: null, aiOn: true, aiAmt: 0.75, aiFaces: 0, aiBusy: false,
+  /* سلسلة الصور: src ← (ذكاء اصطناعي) aiFull ← (قصّ) bitmap.
+     orig هو «قبل» بنفس إطار bitmap. */
+  src: null, aiFull: null, orig: null, crop: null, tilt: null,
 };
 
 /* ================= دمج الطبقتين ================= */
@@ -110,33 +116,28 @@ async function loadFile(file) {
       bmp.close && bmp.close();
       bmp = small;
     }
+    /* حرّر صور الجلسة السابقة قبل استبدالها */
+    for (const old of new Set([S.src, S.aiFull, S.orig, S.bitmap])) {
+      if (old && old !== bmp && old.close) old.close();
+    }
+    S.src = bmp; S.aiFull = null; S.crop = null; S.tilt = null;
     S.bitmap = bmp; S.orig = bmp; S.iw = bmp.width; S.ih = bmp.height;
 
     $('#welcome').classList.add('hidden');
     $('#editor').classList.remove('hidden');
-    fitCanvas();
-    eng.setImage(bmp, bmp.width, bmp.height);
-    eng.setCompare(null);
 
-    /* مصدر مصغّر لمصغّرات الفلاتر */
-    const tk = 320 / Math.max(bmp.width, bmp.height);
-    const tb = tk < 1
-      ? await createImageBitmap(bmp, { resizeWidth: Math.max(2, Math.round(bmp.width * tk)), resizeHeight: Math.max(2, Math.round(bmp.height * tk)) })
-      : bmp;
     if (!S.thumbEngine) {
       const c = document.createElement('canvas'); c.width = 8; c.height = 8;
       S.thumbEngine = new Engine(c);
       S.thumbScratch = document.createElement('canvas');
     }
-    S.thumbEngine.setImage(tb, tb.width, tb.height);
-    S.thumbsFor = null;
 
     /* التحليل */
     S.base = defaults(); S.presetId = null; S.presetAmt = 1; S.undo = [];
-    const cv = document.createElement('canvas');
-    cv.width = bmp.width; cv.height = bmp.height;
-    cv.getContext('2d').drawImage(bmp, 0, 0);
-    S.stats = analyze(cv);
+    await rebuildCrop();
+
+    /* كشف الميل — اقتراح يوافق عليه المستخدم، لا تصحيح يُفرض */
+    try { S.tilt = detectTilt(S.bitmap); } catch { S.tilt = null; }
 
     /* حقيقة الوجوه من الكاشف، بدل التخمين بلون البشرة */
     S.aiFaces = 0;
@@ -148,11 +149,7 @@ async function loadFile(file) {
       if (d.count > 0 && S.stats.scene !== 'people' && d.faces[0].score > 0.8) S.stats.scene = 'people';
     } catch { /* الكاشف اختياري — التحليل يكفي بدونه */ }
 
-    $('#sceneTag').textContent = SCENE_NAMES[S.stats.scene];
-    $('#autoInfo').textContent = describe(S.stats);
-    $('#btnAutoFilter').textContent = 'اضبط + «' + PRESET_BY_ID[suggestPreset(S.stats)].name + '»';
-    $('#autoDetail').textContent = advice(S.stats);
-    $('#saveInfo').textContent = `${ar(S.iw)} × ${ar(S.ih)} بكسل`;
+    syncInfo();
     $('#tglSkin').checked = false;
     syncUndo();
     buildSliders();
@@ -165,6 +162,70 @@ async function loadFile(file) {
   } catch (e) {
     toast('تعذّر فتح الصورة: ' + e.message);
   } finally { spin(false); }
+}
+
+/* ================= سلسلة القصّ ================= */
+/* يعيد اشتقاق S.orig و S.bitmap من S.src و S.aiFull وحالة القصّ.
+   الذكاء الاصطناعي يعمل على الصورة كاملة مرّة واحدة، والقصّ رسمة رخيصة
+   فوقها — فتغيير الإطار لا يعيد تسع ثوانٍ من المعالجة. */
+async function rebuildCrop() {
+  const base = S.aiFull || S.src;
+  const prev = [S.orig, S.bitmap];
+
+  if (!S.crop) {
+    S.orig = S.src;
+    S.bitmap = base;
+  } else {
+    const r1 = rectFor(S.crop, S.src.width, S.src.height);
+    const o = outputSize(r1, S.crop.cap);
+    S.orig = await createImageBitmap(drawRect(S.src, r1, o.w, o.h));
+    if (base === S.src) S.bitmap = S.orig;
+    else {
+      const r2 = rectFor(S.crop, base.width, base.height);
+      S.bitmap = await createImageBitmap(drawRect(base, r2, o.w, o.h));
+    }
+  }
+  for (const b of prev) {
+    if (b && b !== S.src && b !== S.aiFull && b !== S.orig && b !== S.bitmap) b.close && b.close();
+  }
+  S.iw = S.bitmap.width; S.ih = S.bitmap.height;
+
+  const eng = S.engine;
+  fitCanvas();
+  eng.setImage(S.bitmap, S.iw, S.ih);
+  eng.setCompare(S.bitmap === S.orig ? null : S.orig);
+
+  /* مصدر مصغّرات الفلاتر */
+  const tk = 320 / Math.max(S.iw, S.ih);
+  const tb = tk < 1
+    ? await createImageBitmap(S.bitmap, {
+        resizeWidth: Math.max(2, Math.round(S.iw * tk)),
+        resizeHeight: Math.max(2, Math.round(S.ih * tk)),
+      })
+    : S.bitmap;
+  S.thumbEngine.setImage(tb, tb.width, tb.height);
+  S.thumbsFor = null;
+  if (S.mode === 'filters') buildThumbs();
+
+  /* إعادة التحليل: الإطار الجديد قد يغيّر التعريض والمشهد.
+     عدد الوجوه يأتي من الكاشف لا من التحليل، فنحفظه. */
+  const cv = document.createElement('canvas');
+  cv.width = S.iw; cv.height = S.ih;
+  cv.getContext('2d').drawImage(S.bitmap, 0, 0);
+  const keep = S.stats ? { hasFace: S.stats.hasFace, faceCount: S.stats.faceCount } : null;
+  S.stats = analyze(cv);
+  if (keep) Object.assign(S.stats, keep);
+  draw();
+}
+
+function syncInfo() {
+  if (!S.stats) return;
+  $('#sceneTag').textContent = SCENE_NAMES[S.stats.scene];
+  $('#autoInfo').textContent = describe(S.stats);
+  $('#btnAutoFilter').textContent = 'اضبط + «' + PRESET_BY_ID[suggestPreset(S.stats)].name + '»';
+  $('#autoDetail').textContent = advice(S.stats);
+  syncSave();
+  syncCrop();
 }
 
 function advice(s) {
@@ -236,7 +297,7 @@ async function applyAI() {
   aiState('جارٍ المعالجة…', 'busy');
   spin(true);
   try {
-    const r = await S.ai.enhance(S.orig, { strength: S.aiAmt });
+    const r = await S.ai.enhance(S.src, { strength: S.aiAmt });
     aiBar(null);
     if (!r.bitmap) {
       S.aiFaces = 0;
@@ -244,27 +305,11 @@ async function applyAI() {
       $('#aiBox').classList.add('hidden');
       return;
     }
-    if (S.bitmap && S.bitmap !== S.orig) S.bitmap.close && S.bitmap.close();
-    S.bitmap = r.bitmap;
+    if (S.aiFull && S.aiFull !== S.src) S.aiFull.close && S.aiFull.close();
+    S.aiFull = r.bitmap;
     S.aiFaces = r.faces;
-
-    const eng = S.engine;
-    eng.setImage(r.bitmap, r.bitmap.width, r.bitmap.height);
-    eng.setCompare(S.orig);          /* «قبل» يبقى الأصل الحقيقي */
-
-    /* تحديث مصدر المصغّرات حتى تطابق الفلاتر ما يُعرض */
-    const tk = 320 / Math.max(r.bitmap.width, r.bitmap.height);
-    const tb = tk < 1
-      ? await createImageBitmap(r.bitmap, {
-          resizeWidth: Math.max(2, Math.round(r.bitmap.width * tk)),
-          resizeHeight: Math.max(2, Math.round(r.bitmap.height * tk)),
-        })
-      : r.bitmap;
-    S.thumbEngine.setImage(tb, tb.width, tb.height);
-    S.thumbsFor = null;
-    if (S.mode === 'filters') buildThumbs();
-
-    draw();
+    await rebuildCrop();
+    syncSave();
     aiState(`${faceWord(r.faces)} · ${ar((r.ms / 1000).toFixed(1))} ث`, 'on');
   } catch (e) {
     aiBar(null);
@@ -282,15 +327,108 @@ function aiRestrength() {
   clearTimeout(aiTimer);
   aiTimer = setTimeout(() => {
     if (S.aiAmt === 0) {
-      if (S.bitmap !== S.orig) S.bitmap.close && S.bitmap.close();
-      S.bitmap = S.orig;
-      S.engine.setImage(S.orig, S.orig.width, S.orig.height);
-      S.engine.setCompare(null);
-      S.thumbsFor = null;
-      draw();
-      aiState('متوقف');
+      if (S.aiFull && S.aiFull !== S.src) S.aiFull.close && S.aiFull.close();
+      S.aiFull = null;
+      rebuildCrop().then(() => { syncSave(); aiState('متوقف'); });
     } else applyAI();
   }, 260);
+}
+
+/* ================= لوحة القصّ ================= */
+function syncCrop() {
+  if (!S.bitmap) return;
+  const bits = [`${ar(S.iw)} × ${ar(S.ih)}`];
+  if (S.crop) {
+    const pl = S.crop.platformId ? PLATFORMS.find((p) => p.id === S.crop.platformId) : null;
+    bits.push(pl ? pl.name : 'إطار مخصّص');
+    if (Math.abs(S.crop.angle) > 0.05) {
+      bits.push(`تسوية ${ar(Math.abs(S.crop.angle).toFixed(1))}°`);
+    }
+  } else bits.push('الإطار الكامل');
+  $('#cropInfo').textContent = bits.join(' · ');
+  $('#btnCropClear').classList.toggle('hidden', !S.crop);
+
+  const sug = $('#tiltSug');
+  sug.innerHTML = '';
+  if (!S.crop && worthSuggesting(S.tilt)) {
+    sug.classList.remove('hidden');
+    const t = document.createElement('span');
+    t.textContent = `أرى ميلًا ${ar(Math.abs(S.tilt.angle).toFixed(1))}° — `;
+    const b = document.createElement('button');
+    b.textContent = 'سوِّه';
+    b.onclick = straighten;
+    sug.append(t, b);
+  } else sug.classList.add('hidden');
+}
+
+function buildQuickPlats() {
+  const el = $('#quickPlats');
+  el.innerHTML = '';
+  for (const p of PLATFORMS) {
+    const b = document.createElement('button');
+    b.textContent = p.name;
+    b.className = S.crop && S.crop.platformId === p.id ? 'on' : '';
+    b.onclick = () => openCrop(p.id);
+    el.appendChild(b);
+  }
+}
+
+/* تسوية الأفق بزرّ واحد: تدوير بأقلّ تكبير يُبقي الإطار ممتلئًا */
+async function straighten() {
+  if (!S.tilt || !S.src) return;
+  const angle = -S.tilt.angle;
+  const W = S.src.width, H = S.src.height;
+  const vw = 1000, vh = (vw * H) / W;
+  const v = { scale: minScale(W, H, vw, vh, angle), tx: 0, ty: 0, angle };
+  const r = toRect(W, H, vw, vh, v);
+  await setCrop({
+    nx: r.cx / W, ny: r.cy / H, nw: r.w / W, nh: r.h / H, angle,
+    cap: null, aspectId: 'orig', platformId: null, view: null, previewW: 0, previewH: 0,
+  }, `سُوّيت ${ar(Math.abs(S.tilt.angle).toFixed(1))}°`);
+}
+
+async function setCrop(crop, msg) {
+  spin(true);
+  try {
+    S.crop = crop;
+    await rebuildCrop();
+    syncInfo();
+    buildQuickPlats();
+    if (msg) toast(msg);
+  } catch (e) {
+    toast('تعذّر القصّ: ' + e.message);
+  } finally { spin(false); }
+}
+
+/* لقطة من المظهر الحالي بالإطار الكامل — هي ما يراه المستخدم داخل الأداة.
+   لا بدّ أن تكون غير مقصوصة حتى تبقى حالة القصّ مطلقة لا تراكمية. */
+async function fullSnap() {
+  const base = S.aiFull || S.src;
+  const eng = S.engine;
+  const swap = base !== S.bitmap;
+  if (swap) eng.setImage(base, base.width, base.height);
+  const k = Math.min(1, 1400 / Math.max(base.width, base.height));
+  const w = Math.max(2, Math.round(base.width * k));
+  const h = Math.max(2, Math.round(base.height * k));
+  const c = document.createElement('canvas');
+  eng.renderToCanvas(effective(), w, h, c);
+  if (swap) eng.setImage(S.bitmap, S.iw, S.ih);
+  fitCanvas(); draw();
+  return c;
+}
+
+async function openCrop(preset) {
+  if (!S.bitmap) return;
+  spin(true);
+  let img;
+  try { img = await fullSnap(); }
+  catch (e) { spin(false); toast('تعذّر فتح الأداة: ' + e.message); return; }
+  spin(false);
+  openCropper({
+    img, srcW: S.src.width, srcH: S.src.height,
+    tilt: S.tilt, crop: S.crop, preset: preset || null,
+    onDone: (c) => setCrop(c, 'طُبِّق الإطار'),
+  });
 }
 
 /* ================= التراجع ================= */
@@ -471,6 +609,8 @@ function setMode(m) {
     const key = JSON.stringify(S.base) + curCat;
     if (S.thumbsFor !== key) { buildCats(); buildThumbs(); }
   }
+  if (m === 'crop') { syncCrop(); buildQuickPlats(); }
+  if (m === 'save') syncSave();
   requestAnimationFrame(() => { fitCanvas(); draw(); });
 }
 
@@ -481,7 +621,10 @@ const QUALITIES = [
   { id: 'web', name: 'للنشر ١٤٤٠', max: 1440 },
 ];
 
-async function exportBlob() {
+/* مقاس الحفظ: مقاس المنصّة إن اختِير، وإلا الجودة المطلوبة */
+function exportSize() {
+  const cap = S.crop && S.crop.cap;
+  if (cap) return { w: cap.w, h: cap.h, fixed: true };
   const q = QUALITIES.find((x) => x.id === S.quality) || QUALITIES[0];
   let ow = S.iw, oh = S.ih;
   if (q.max > 1 && Math.max(ow, oh) > q.max) {
@@ -490,6 +633,19 @@ async function exportBlob() {
   }
   const CAP = 16000000;
   if (ow * oh > CAP) { const k = Math.sqrt(CAP / (ow * oh)); ow = Math.round(ow * k); oh = Math.round(oh * k); }
+  return { w: Math.max(1, ow), h: Math.max(1, oh), fixed: false };
+}
+
+function syncSave() {
+  if (!S.bitmap) return;
+  const e = exportSize();
+  const pl = S.crop && S.crop.platformId ? PLATFORMS.find((p) => p.id === S.crop.platformId) : null;
+  $('#saveInfo').textContent = `${ar(e.w)} × ${ar(e.h)} بكسل` + (pl ? ` · مقاس ${pl.name}` : '');
+  $('#quality').classList.toggle('dim', e.fixed);
+}
+
+async function exportBlob() {
+  const { w: ow, h: oh } = exportSize();
   const out = document.createElement('canvas');
   S.engine.renderToCanvas(effective(), ow, oh, out);
   fitCanvas(); draw();   // استعادة المعاينة
@@ -559,6 +715,7 @@ function initSegments() {
     b.onclick = () => {
       S.quality = x.id;
       $$('#quality button').forEach((y) => y.classList.toggle('on', y === b));
+      syncSave();
     };
     q.appendChild(b);
   }
@@ -626,6 +783,8 @@ function init() {
     } finally { $('#btnAiGet').disabled = false; }
   };
 
+  $('#btnCrop').onclick = () => openCrop(null);
+  $('#btnCropClear').onclick = () => setCrop(null, 'عاد الإطار الكامل');
   $('#btnShare').onclick = doShare;
   $('#btnDownload').onclick = doDownload;
   $$('#modes button').forEach((b) => { b.onclick = () => setMode(b.dataset.mode); });
@@ -640,6 +799,19 @@ function init() {
   initCompare();
   buildCats();
   buildEditTabs();
+  /* ارتفاع اللوحة يتغيّر مع محتواها، فيتغيّر المسرح بعد أن يكون
+     الكانفاس قد قيس. مراقب الحجم يلاحق ذلك بدل تخمين التوقيت. */
+  if (window.ResizeObserver) {
+    let last = '';
+    new ResizeObserver((e) => {
+      if (!S.bitmap) return;
+      const r = e[0].contentRect;
+      const key = Math.round(r.width) + 'x' + Math.round(r.height);
+      if (key === last) return;
+      last = key;
+      fitCanvas(); draw();
+    }).observe($('#stage'));
+  }
   window.addEventListener('resize', () => { if (S.bitmap) { fitCanvas(); draw(); } });
   window.addEventListener('orientationchange', () => setTimeout(() => { if (S.bitmap) { fitCanvas(); draw(); } }, 250));
 

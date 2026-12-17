@@ -63,6 +63,7 @@
     <!-- تلقائي -->
     <div class="panel" data-panel="auto">
       <div id="autoInfo" class="info">—</div>
+      <div id="tiltSug" class="sug hidden"></div>
       <div class="seg" id="strength" role="group" aria-label="قوة التعديل"></div>
       <div class="row2">
         <button id="btnAuto" class="primary">اضبط الصورة</button>
@@ -104,6 +105,14 @@
       <button id="btnReset" class="ghost wide">إعادة ضبط الكل</button>
     </div>
 
+    <!-- قصّ -->
+    <div class="panel hidden" data-panel="crop">
+      <div id="cropInfo" class="info">—</div>
+      <button id="btnCrop" class="primary wide">افتح أداة القصّ</button>
+      <div class="cats" id="quickPlats"></div>
+      <button id="btnCropClear" class="ghost wide hidden">أزل القصّ</button>
+    </div>
+
     <!-- حفظ -->
     <div class="panel hidden" data-panel="save">
       <div id="saveInfo" class="info">—</div>
@@ -120,8 +129,37 @@
     <button data-mode="auto" class="on"><svg viewBox="0 0 24 24"><path d="M12 3v2m0 14v2m9-9h-2M5 12H3m14.5-6.5-1.4 1.4M7.9 16.1l-1.4 1.4m11.2 0-1.4-1.4M7.9 7.9 6.5 6.5"/><circle cx="12" cy="12" r="3.6"/></svg><span>تلقائي</span></button>
     <button data-mode="filters"><svg viewBox="0 0 24 24"><circle cx="9" cy="9" r="5.5"/><circle cx="15" cy="15" r="5.5"/></svg><span>فلاتر</span></button>
     <button data-mode="edit"><svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 12h4M12 12h8M4 17h8M16 17h4"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="14" cy="17" r="2"/></svg><span>تعديل</span></button>
+    <button data-mode="crop"><svg viewBox="0 0 24 24"><path d="M7 2v15h15"/><path d="M2 7h15v15"/></svg><span>قصّ</span></button>
     <button data-mode="save"><svg viewBox="0 0 24 24"><path d="M12 4v10m0 0 4-4m-4 4-4-4"/><path d="M5 17v2h14v-2"/></svg><span>حفظ</span></button>
   </nav>
+</section>
+
+<!-- ===== شاشة القصّ ===== -->
+<section id="cropper" class="screen hidden">
+  <header class="top">
+    <button id="crCancel" class="txt">إلغاء</button>
+    <div class="t-mid">
+      <span class="t-name">القصّ والتسوية</span>
+      <span id="crSize" class="t-scene"></span>
+    </div>
+    <button id="crDone" class="txt go">تم</button>
+  </header>
+
+  <div id="crStage"><canvas id="crCv"></canvas></div>
+
+  <div id="crPanel">
+    <div id="crTiltSug" class="sug hidden"></div>
+    <div class="sl" id="crTiltRow">
+      <label>الميل</label>
+      <input type="range" id="crTilt" min="-15" max="15" step="0.1" value="0">
+      <output id="crTiltV">٠°</output>
+    </div>
+    <div class="cr-lab">النسبة</div>
+    <div class="cats" id="crAspects"></div>
+    <div class="cr-lab">مقاسات جاهزة</div>
+    <div class="cats" id="crPlats"></div>
+    <button id="crReset" class="ghost wide">إعادة الإطار</button>
+  </div>
 </section>
 
 <input type="file" id="file" accept="image/*" hidden>

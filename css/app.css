@@ -144,3 +144,21 @@ input[type=range].g-tint::-webkit-slider-runnable-track{background:linear-gradie
 .ai-bar i { display: block; height: 100%; width: 0; border-radius: 2px;
             background: linear-gradient(90deg, #60a5fa, #a78bfa); transition: width .18s linear; }
 #aiBody .amt { margin-top: 10px; }
+
+/* ===== القصّ والتسوية ===== */
+.txt{padding:8px 12px;border-radius:10px;font-size:14.5px;color:var(--dim);background:var(--panel)}
+.txt.go{color:var(--accent);font-weight:700}
+#cropper{position:fixed;inset:0;z-index:60;background:var(--bg)}
+#crStage{flex:1 1 auto;position:relative;min-height:0;overflow:hidden;touch-action:none}
+#crCv{display:block;position:absolute;inset:0;touch-action:none}
+#crPanel{flex:0 0 auto;background:var(--panel);border-top:1px solid var(--line);
+  border-radius:16px 16px 0 0;padding:10px 14px calc(var(--safe-b) + 12px);
+  display:flex;flex-direction:column;gap:8px}
+.cr-lab{font-size:11px;color:var(--dim2);margin-top:2px}
+#crPanel .cats{margin:0}
+#crTiltRow output{min-width:3.6em}
+
+.sug{display:flex;align-items:center;justify-content:center;gap:6px;font-size:13px;color:var(--dim);
+  background:#172338;border:1px solid #244066;border-radius:11px;padding:8px 11px;text-align:center}
+.sug button{color:var(--accent);font-weight:700;padding:2px 8px;border-radius:8px;background:#1f3356}
+.seg.dim{opacity:.45;pointer-events:none}
