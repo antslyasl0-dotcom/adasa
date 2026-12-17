@@ -51,6 +51,7 @@ export class Engine {
     this.vao = vao;
 
     this.texSrc = null;
+    this.texOrig = null;   // الأصل قبل ترميم الوجوه (للمقارنة)
     this.curveTex = this.makeTex(256, 1);
     this.blurTexel = [1 / 768, 1 / 768];
     this.blurA = this.makeTarget(1, 1);
@@ -115,6 +116,23 @@ export class Engine {
     this.texSrc = t;
     this.imgW = w; this.imgH = h;
     this.blurReady = false;
+    return this;
+  }
+
+  /* صورة المقارنة «قبل»: الأصل كما جاء من الكاميرا. مرّر null لإلغائها. */
+  setCompare(source) {
+    const gl = this.gl;
+    if (this.texOrig) { gl.deleteTexture(this.texOrig); this.texOrig = null; }
+    if (!source) return this;
+    const t = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, source);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    this.texOrig = t;
     return this;
   }
 
@@ -260,7 +278,7 @@ export class Engine {
     gl.bindVertexArray(this.vao);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, cw, ch);
-    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.texSrc);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.texOrig || this.texSrc);
     gl.uniform1i(this.loc(this.pMain, 'uTex'), 0);
     gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, srcTex);
     gl.uniform1i(this.loc(this.pMain, 'uSrc'), 3);
@@ -294,7 +312,7 @@ export class Engine {
     gl.useProgram(this.pMain);
     gl.bindVertexArray(this.vao);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.texSrc);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.texOrig || this.texSrc);
     gl.uniform1i(this.loc(this.pMain, 'uTex'), 0);
     gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, this.blurB.tex);
     gl.uniform1i(this.loc(this.pMain, 'uBlur'), 1);
@@ -317,7 +335,7 @@ export class Engine {
         gl.useProgram(this.pMain);
         gl.bindVertexArray(this.vao);
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-        gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.texSrc);
+        gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.texOrig || this.texSrc);
         gl.uniform1i(this.loc(this.pMain, 'uTex'), 0);
         gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, this.blurB.tex);
         gl.uniform1i(this.loc(this.pMain, 'uBlur'), 1);
@@ -344,7 +362,8 @@ export class Engine {
   dispose() {
     const gl = this.gl;
     if (this.texSrc) gl.deleteTexture(this.texSrc);
-    this.texSrc = null;
+    if (this.texOrig) gl.deleteTexture(this.texOrig);
+    this.texSrc = null; this.texOrig = null;
   }
 }
 

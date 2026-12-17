@@ -128,3 +128,19 @@ input[type=range].g-tint::-webkit-slider-runnable-track{background:linear-gradie
   background:#2b2b33;border:1px solid var(--line);padding:10px 18px;border-radius:999px;font-size:13.5px;
   opacity:0;transform:translateY(10px);transition:.22s;pointer-events:none;z-index:50;text-align:center}
 .toast.show{opacity:1;transform:none}
+
+/* ===== ترميم الوجوه ===== */
+.ai { margin-top: 12px; padding: 12px; border-radius: 14px;
+      background: #15161a; border: 1px solid #24262d; }
+.ai-head { display: flex; align-items: center; gap: 8px; font-size: 14px; }
+.ai-head b { font-weight: 600; }
+.ai-dot { width: 8px; height: 8px; border-radius: 50%; background: #3f4248; flex: none; }
+.ai.on   .ai-dot { background: #4ade80; box-shadow: 0 0 8px #4ade8099; }
+.ai.busy .ai-dot { background: #facc15; animation: aipulse 1s ease-in-out infinite; }
+@keyframes aipulse { 50% { opacity: .25 } }
+.ai-state { margin-inline-start: auto; font-size: 12px; color: #8b8f98; }
+.ai-ask p { margin: 8px 0 10px; font-size: 13px; color: #9aa0ab; line-height: 1.6; }
+.ai-bar { height: 4px; border-radius: 2px; background: #24262d; overflow: hidden; margin-top: 10px; }
+.ai-bar i { display: block; height: 100%; width: 0; border-radius: 2px;
+            background: linear-gradient(90deg, #60a5fa, #a78bfa); transition: width .18s linear; }
+#aiBody .amt { margin-top: 10px; }

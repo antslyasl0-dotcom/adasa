@@ -69,6 +69,23 @@
         <button id="btnAutoFilter" class="ghost">اضبط + الفلتر المقترح</button>
       </div>
       <label class="toggle"><input type="checkbox" id="tglSkin"><span></span>تنعيم البشرة</label>
+
+      <div id="aiBox" class="ai hidden">
+        <div class="ai-head">
+          <span class="ai-dot"></span>
+          <b>ترميم الوجوه بالذكاء الاصطناعي</b>
+          <span id="aiState" class="ai-state"></span>
+        </div>
+        <div id="aiBody">
+          <div class="amt"><span>القوة</span><input type="range" id="aiAmt" min="0" max="100" value="75"><b id="aiAmtV">٧٥٪</b></div>
+        </div>
+        <div id="aiAsk" class="ai-ask hidden">
+          <p>يحتاج تنزيل النموذج مرة واحدة (٣١٠ م.ب تقريبًا) ثم يعمل دائمًا بلا تنزيل.</p>
+          <button id="btnAiGet" class="primary wide">نزّله وشغّله</button>
+        </div>
+        <div id="aiBar" class="ai-bar hidden"><i></i></div>
+      </div>
+
       <div id="autoDetail" class="detail"></div>
     </div>
 

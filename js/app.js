@@ -3,6 +3,7 @@ import { Engine } from './gl.js';
 import { PANELS, BANDS, PARAM_BY_ID, defaults } from './params.js';
 import { PRESETS, PRESET_BY_ID, CATEGORIES, presetsOf } from './presets.js';
 import { analyze, autoParams, suggestPreset, describe, STRENGTHS, SCENE_NAMES } from './analyze.js';
+import { FaceAI } from './ai.js';
 
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => [...document.querySelectorAll(s)];
@@ -17,6 +18,7 @@ const S = {
   stats: null, strength: 'balanced', quality: 'high',
   mode: 'auto', editTab: 'light', band: 'red',
   undo: [], compare: false, thumbsFor: null,
+  ai: null, aiOn: true, aiAmt: 0.75, aiFaces: 0, aiBusy: false, orig: null,
 };
 
 /* ================= دمج الطبقتين ================= */
@@ -108,12 +110,13 @@ async function loadFile(file) {
       bmp.close && bmp.close();
       bmp = small;
     }
-    S.bitmap = bmp; S.iw = bmp.width; S.ih = bmp.height;
+    S.bitmap = bmp; S.orig = bmp; S.iw = bmp.width; S.ih = bmp.height;
 
     $('#welcome').classList.add('hidden');
     $('#editor').classList.remove('hidden');
     fitCanvas();
     eng.setImage(bmp, bmp.width, bmp.height);
+    eng.setCompare(null);
 
     /* مصدر مصغّر لمصغّرات الفلاتر */
     const tk = 320 / Math.max(bmp.width, bmp.height);
@@ -135,6 +138,16 @@ async function loadFile(file) {
     cv.getContext('2d').drawImage(bmp, 0, 0);
     S.stats = analyze(cv);
 
+    /* حقيقة الوجوه من الكاشف، بدل التخمين بلون البشرة */
+    S.aiFaces = 0;
+    try {
+      const d = await S.ai.detect(bmp);
+      S.aiFaces = d.count;
+      S.stats.faceCount = d.count;
+      S.stats.hasFace = d.count > 0;
+      if (d.count > 0 && S.stats.scene !== 'people' && d.faces[0].score > 0.8) S.stats.scene = 'people';
+    } catch { /* الكاشف اختياري — التحليل يكفي بدونه */ }
+
     $('#sceneTag').textContent = SCENE_NAMES[S.stats.scene];
     $('#autoInfo').textContent = describe(S.stats);
     $('#btnAutoFilter').textContent = 'اضبط + «' + PRESET_BY_ID[suggestPreset(S.stats)].name + '»';
@@ -146,6 +159,9 @@ async function loadFile(file) {
     draw();
     /* تطبيق التصحيح مباشرة — هذا ما طلبه المستخدم: زرّ واحد وخلاص */
     applyAuto(false, true);
+    syncAI();
+    /* ثم يأتي الذكاء الاصطناعي فوقه، إن كان النموذج محمّلًا */
+    if (S.aiOn && S.aiFaces > 0 && await S.ai.cached()) applyAI();
   } catch (e) {
     toast('تعذّر فتح الصورة: ' + e.message);
   } finally { spin(false); }
@@ -182,6 +198,99 @@ function applyAuto(withFilter, silent) {
   if (!silent) {
     toast(withFilter ? `ضُبطت + فلتر «${PRESET_BY_ID[S.presetId].name}»` : 'ضُبطت الصورة');
   }
+}
+
+/* ================= ترميم الوجوه بالذكاء الاصطناعي ================= */
+const faceWord = (n) =>
+  n === 1 ? 'وجه واحد' : n === 2 ? 'وجهان' : n <= 10 ? `${ar(n)} وجوه` : `${ar(n)} وجهًا`;
+
+function syncAI() {
+  const box = $('#aiBox');
+  if (!S.ai || !S.ai.supported) { box.classList.add('hidden'); return; }
+  box.classList.toggle('hidden', S.aiFaces === 0);
+  if (S.aiFaces === 0) return;
+  S.ai.cached().then((has) => {
+    $('#aiAsk').classList.toggle('hidden', has);
+    $('#aiBody').classList.toggle('hidden', !has);
+    if (!has) aiState(`${faceWord(S.aiFaces)} — غير مفعّل`);
+  });
+}
+
+function aiState(text, cls) {
+  $('#aiState').textContent = text || '';
+  const box = $('#aiBox');
+  box.classList.remove('on', 'busy');
+  if (cls) box.classList.add(cls);
+}
+
+function aiBar(pct) {
+  const bar = $('#aiBar');
+  if (pct == null) { bar.classList.add('hidden'); return; }
+  bar.classList.remove('hidden');
+  bar.firstElementChild.style.width = Math.round(pct * 100) + '%';
+}
+
+async function applyAI() {
+  if (!S.ai || !S.orig || S.aiBusy) return;
+  S.aiBusy = true;
+  aiState('جارٍ المعالجة…', 'busy');
+  spin(true);
+  try {
+    const r = await S.ai.enhance(S.orig, { strength: S.aiAmt });
+    aiBar(null);
+    if (!r.bitmap) {
+      S.aiFaces = 0;
+      aiState('لا يوجد وجه');
+      $('#aiBox').classList.add('hidden');
+      return;
+    }
+    if (S.bitmap && S.bitmap !== S.orig) S.bitmap.close && S.bitmap.close();
+    S.bitmap = r.bitmap;
+    S.aiFaces = r.faces;
+
+    const eng = S.engine;
+    eng.setImage(r.bitmap, r.bitmap.width, r.bitmap.height);
+    eng.setCompare(S.orig);          /* «قبل» يبقى الأصل الحقيقي */
+
+    /* تحديث مصدر المصغّرات حتى تطابق الفلاتر ما يُعرض */
+    const tk = 320 / Math.max(r.bitmap.width, r.bitmap.height);
+    const tb = tk < 1
+      ? await createImageBitmap(r.bitmap, {
+          resizeWidth: Math.max(2, Math.round(r.bitmap.width * tk)),
+          resizeHeight: Math.max(2, Math.round(r.bitmap.height * tk)),
+        })
+      : r.bitmap;
+    S.thumbEngine.setImage(tb, tb.width, tb.height);
+    S.thumbsFor = null;
+    if (S.mode === 'filters') buildThumbs();
+
+    draw();
+    aiState(`${faceWord(r.faces)} · ${ar((r.ms / 1000).toFixed(1))} ث`, 'on');
+  } catch (e) {
+    aiBar(null);
+    aiState('تعذّر');
+    toast('تعذّر ترميم الوجوه: ' + e.message);
+  } finally {
+    S.aiBusy = false;
+    spin(false);
+  }
+}
+
+/* إعادة التركيب من الأصل عند تغيير القوة */
+let aiTimer = 0;
+function aiRestrength() {
+  clearTimeout(aiTimer);
+  aiTimer = setTimeout(() => {
+    if (S.aiAmt === 0) {
+      if (S.bitmap !== S.orig) S.bitmap.close && S.bitmap.close();
+      S.bitmap = S.orig;
+      S.engine.setImage(S.orig, S.orig.width, S.orig.height);
+      S.engine.setCompare(null);
+      S.thumbsFor = null;
+      draw();
+      aiState('متوقف');
+    } else applyAI();
+  }, 260);
 }
 
 /* ================= التراجع ================= */
@@ -496,9 +605,36 @@ function init() {
     $('#presetAmtV').textContent = ar(e.target.value) + '٪';
     draw();
   };
+  $('#aiAmt').oninput = (e) => {
+    S.aiAmt = e.target.value / 100;
+    $('#aiAmtV').textContent = ar(e.target.value) + '٪';
+    aiRestrength();
+  };
+  $('#btnAiGet').onclick = async () => {
+    $('#btnAiGet').disabled = true;
+    aiState('جارٍ التنزيل…', 'busy');
+    aiBar(0);
+    try {
+      await S.ai.loadModel();
+      $('#aiAsk').classList.add('hidden');
+      $('#aiBody').classList.remove('hidden');
+      await applyAI();
+    } catch (e) {
+      aiBar(null);
+      aiState('تعذّر التنزيل');
+      toast('تعذّر تنزيل النموذج: ' + e.message);
+    } finally { $('#btnAiGet').disabled = false; }
+  };
+
   $('#btnShare').onclick = doShare;
   $('#btnDownload').onclick = doDownload;
   $$('#modes button').forEach((b) => { b.onclick = () => setMode(b.dataset.mode); });
+
+  S.ai = new FaceAI();
+  S.ai.onStage = (d) => {
+    if (d.type === 'progress' && d.label === 'gen') aiBar(d.pct);
+    else if (d.type === 'stage') aiState(d.text, 'busy');
+  };
 
   initSegments();
   initCompare();
@@ -508,7 +644,19 @@ function init() {
   window.addEventListener('orientationchange', () => setTimeout(() => { if (S.bitmap) { fitCanvas(); draw(); } }, 250));
 
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('sw.js').catch(() => {});
+    navigator.serviceWorker.register('sw.js').then(() => {
+      /* عامل الخدمة يضيف ترويسات العزل؛ تحتاج إعادة تحميل واحدة لتسري،
+         وعندها يستعمل النموذج أكثر من نواة (أسرع بثلاثة أضعاف). */
+      if (self.crossOriginIsolated || sessionStorage.getItem('adasa-coi')) return;
+      /* لا نُعيد التحميل أبدًا بعد اختيار صورة — تُفقد. تسري الترويسات في الزيارة التالية. */
+      const go = () => {
+        if (S.bitmap) return;
+        try { sessionStorage.setItem('adasa-coi', '1'); } catch {}
+        location.reload();
+      };
+      if (navigator.serviceWorker.controller) go();
+      else navigator.serviceWorker.addEventListener('controllerchange', go, { once: true });
+    }).catch(() => {});
   }
 }
 init();
