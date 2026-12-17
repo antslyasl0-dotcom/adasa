@@ -3,7 +3,7 @@
    نموذج الذكاء الاصطناعي من استعمال أكثر من نواة. GitHub Pages لا يرسل هذه
    الترويسات، فنضيفها هنا — وهذا ما يجعل المعالجة ٣ أضعاف أسرع. */
 
-const V = 'adasa-v9';
+const V = 'adasa-v10';
 const KEEP = (k) => k === V || k.startsWith('adasa-models');
 const FILES = [
   './', './index.html', './css/app.css', './manifest.webmanifest',
@@ -41,27 +41,56 @@ function isolate(res) {
   return new Response(res.body, { status: res.status, statusText: res.statusText, headers: h });
 }
 
+/* مهلة قصيرة: لا ننتظر شبكةً بطيئة أكثر من لحظات قبل اللجوء للذاكرة. */
+function withTimeout(p, ms) {
+  return Promise.race([
+    p,
+    new Promise((_, rej) => setTimeout(() => rej(new Error('بطيئة')), ms)),
+  ]);
+}
+
+/* ملفات التطبيق: الشبكة أوّلًا، والذاكرة احتياطًا.
+
+   سببها واقعة حقيقية: صفحة قديمة من ذاكرة عامل قديم، مع عامل خلفيّ جديد
+   جلبه عامل خدمة أحدث استولى في الأثناء — فأرسلت الصفحة رسالةً بلغةٍ لم
+   يعد الطرف الآخر يفهمها، وسقط التنزيل بـ Cannot destructure.
+
+   كانت إعادة التحميل عند تبدّل عامل الخدمة تُخفي هذا، وقد حُذفت لأنها كانت
+   تُضيع صورة المستخدم. فالعلاج الصحيح ليس إعادتها، بل ضمان أن تأتي ملفات
+   الزيارة الواحدة كلّها من نشرةٍ واحدة: الشبكة أوّلًا. وبلا إنترنت تعود
+   الذاكرة كما كانت، والتطبيق صغير فالفرق غير محسوس. */
 async function handle(req) {
-  const hit = await caches.match(req);
-  if (hit) return isolate(hit);
-  let res;
-  try {
-    res = await fetch(req);
-  } catch {
+  const u = new URL(req.url);
+  const mine = u.origin === location.origin;
+  const isModel = u.pathname.includes('/models/');
+
+  if (mine && !isModel) {
+    try {
+      const fresh = await withTimeout(fetch(req), 4000);
+      if (fresh && fresh.ok) {
+        const cp = fresh.clone();
+        caches.open(V).then((c) => c.put(req, cp)).catch(() => {});
+        return isolate(fresh);
+      }
+    } catch { /* بلا شبكة أو بطيئة — إلى الذاكرة */ }
+    const hit = await caches.match(req);
+    if (hit) return isolate(hit);
     if (req.mode === 'navigate') {
       const fallback = await caches.match('./index.html');
       if (fallback) return isolate(fallback);
     }
     return Response.error();
   }
-  /* أجزاء النموذج تُحفظ في IndexedDB وحدها. لو خزّنها العامل أيضًا لصار
-     على القرص نسختان (٣٤٠ م.ب) ولتضاعف الضغط على الذاكرة أثناء التنزيل. */
-  const u = new URL(req.url);
-  if (res.ok && u.origin === location.origin && !u.pathname.includes('/models/')) {
-    const cp = res.clone();
-    caches.open(V).then((c) => c.put(req, cp)).catch(() => {});
+
+  /* أجزاء النموذج وما كان من خارج الموقع: الذاكرة أوّلًا، ولا تُخزَّن أجزاء
+     النموذج هنا أبدًا — فهي في IndexedDB، ونسختان على القرص تضاعف الضغط. */
+  const hit = await caches.match(req);
+  if (hit) return isolate(hit);
+  try {
+    return isolate(await fetch(req));
+  } catch {
+    return Response.error();
   }
-  return isolate(res);
 }
 
 self.addEventListener('fetch', (e) => {

@@ -23,6 +23,25 @@ const TEMPLATE = [
 
 let det = null, gen = null, ep = 'wasm';
 
+/* العامل يعرف نموذجه بنفسه، ولا يعتمد على أن تصفه له الصفحة.
+
+   سبب ذلك واقعة: صفحة قديمة مع عامل جديد، فأرسلت وصفًا بالشكل القديم وسقط
+   التنزيل. الآن الوصف هنا، والصفحة لا ترسل شيئًا إلا حين يختار المستخدم
+   نموذجًا آخر صراحةً عبر ?model=. فأيّ نسختين تلتقيان تعملان. */
+const GEN = {
+  key: 'gfpgan-1.4-fp16',
+  urls: [0, 1, 2, 3].map((i) => new URL(`../models/gfpgan/p${i}.bin`, self.location).href),
+  bytes: 170189529,
+};
+
+/* الصفحة لا ترسل وصفًا إلا إذا اختار المستخدم نموذجًا آخر. وأي رسالة من
+   نسخة أقدم — تحمل شكلًا لا نعرفه أو لا تحمل شيئًا — تقع على النموذج
+   الافتراضي بدل أن تُسقط التنزيل. */
+function genModel(data) {
+  const m = data && data.model;
+  return m && Array.isArray(m.urls) && m.urls.length ? m : GEN;
+}
+
 /* ───────────────────────── تحميل النماذج ───────────────────────── */
 
 /* ───────────── تخزين النماذج: IndexedDB مقسّمة ───────────── */
@@ -350,7 +369,7 @@ async function run(bmp, opts) {
   await initDet();
   const faces = await detect(bmp, opts.threshold ?? 0.6);
   if (!faces.length) return { faces: [], ms: Math.round(performance.now() - t0), ep };
-  await initGen(opts.model);
+  await initGen(genModel(opts));
 
   const cv = new OffscreenCanvas(FACE, FACE);
   const cx = cv.getContext('2d', { willReadFrequently: true });
@@ -407,10 +426,10 @@ self.onmessage = async (e) => {
       await initDet();
       self.postMessage({ id, ok: true, result: { ep, ready: true } });
     } else if (cmd === 'cached') {
-      self.postMessage({ id, ok: true, result: { cached: await isCached(e.data.model.key) } });
+      self.postMessage({ id, ok: true, result: { cached: await isCached(genModel(e.data).key) } });
     } else if (cmd === 'load') {
       await initDet();
-      await initGen(e.data.model);
+      await initGen(genModel(e.data));
       self.postMessage({ id, ok: true, result: { ep, ready: true } });
     } else if (cmd === 'detect') {
       await initDet();

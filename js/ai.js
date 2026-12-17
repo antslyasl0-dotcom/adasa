@@ -1,27 +1,18 @@
 // واجهة الذكاء الاصطناعي: تشغيل العامل الخلفي، ثم تركيب الوجوه المرمّمة على الصورة.
 
-/* النموذج مستضاف في المستودع نفسه بدقّة نصفية (fp16): نصف حجم الأصل
-   بالجودة نفسها (فرق غير مرئيّ، ٦١٫٨ dB). الحجم هو ما يهمّ: نسخة fp32
-   كانت تبلغ بالذاكرة ذروةً تقتل لسان سفاري على الجوال في منتصف التنزيل.
-
-   مقسّم إلى أربعة أجزاء لأن GitHub لا يقبل ملفًا أكبر من ١٠٠ م.ب، ولأن
-   انقطاع الشبكة على الجوال يُضيع جزءًا واحدًا لا التنزيل كلّه.
-
-   ويمكن توجيهه إلى نسخة أخرى عبر ?model=... في العنوان أو
-   window.ADASA_MODEL_URL — عندها يُؤخذ العنوان ملفًا واحدًا. */
+/* النموذج نفسه يُعرَّف في العامل الخلفيّ (js/ai-worker.js)، لا هنا: صفحة
+   وعامل من نسختين مختلفتين لا يتفقان على وصف يتبدّل، فجُعل الوصف في طرف
+   واحد. وهنا لا يُرسَل شيء إلا إذا اختار المستخدم نموذجًا آخر صراحةً عبر
+   ?model=... في العنوان أو window.ADASA_MODEL_URL. */
 const MODEL = (() => {
-  const one = (u) => ({ key: u, urls: [new URL(u, location.href).href], bytes: 0 });
   try {
-    const q = new URLSearchParams(location.search).get('model');
-    if (q) return one(q);
-    if (self.ADASA_MODEL_URL) return one(self.ADASA_MODEL_URL);
+    const q = new URLSearchParams(location.search).get('model') || self.ADASA_MODEL_URL;
+    if (q) {
+      const href = new URL(q, location.href).href;
+      return { key: href, urls: [href], bytes: 0 };
+    }
   } catch { /* تجاهل */ }
-  const base = new URL('../models/gfpgan/', import.meta.url).href;
-  return {
-    key: 'gfpgan-1.4-fp16',          // مفتاح التخزين: ثابت لا يتبع العنوان
-    urls: [0, 1, 2, 3].map((i) => `${base}p${i}.bin`),
-    bytes: 170189529,
-  };
+  return null;          // لا وصف: العامل يستعمل نموذجه الافتراضي
 })();
 
 export class FaceAI {
