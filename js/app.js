@@ -9,6 +9,7 @@ import { detectTilt, worthSuggesting } from './tilt.js';
 import { openCropper, rectFor } from './cropui.js';
 import { findExif, sanitize, inject, hasGPS, describeExif } from './exif.js';
 import * as HIST from './history.js';
+import * as TASTE from './taste.js';
 
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => [...document.querySelectorAll(s)];
@@ -29,6 +30,7 @@ const S = {
   src: null, aiFull: null, orig: null, crop: null, tilt: null,
   exif: null, hadGPS: false,
   histId: null, histTs: 0, restoring: false, histScratch: null,
+  proposed: null,                 // ما اقترحه التطبيق — مرجع تعلّم الذوق
 };
 
 /* ================= دمج الطبقتين ================= */
@@ -282,7 +284,18 @@ function applyAuto(withFilter, silent) {
   if (a.shadowTint) b.shadowTint = a.shadowTint;
   b.grainSeed = S.base.grainSeed;
   if ($('#tglSkin').checked && S.stats.hasFace) b.skin = 0.45;
+
+  /* ما تعلّمه عنك، مضافًا فوق الاقتراح */
+  const bias = TASTE.biasFor(S.stats.scene);
+  if (bias) {
+    for (const id of Object.keys(bias)) {
+      const def = PARAM_BY_ID[id];
+      if (def) b[id] = clamp((b[id] || 0) + bias[id], def.min, def.max);
+    }
+  }
   S.base = b;
+  S.proposed = { ...b };          // المرجع: ما اقترحه التطبيق بعد الميل
+  syncTaste();
   if (withFilter) {
     S.presetId = suggestPreset(S.stats);
     S.presetAmt = 0.9;
@@ -367,6 +380,48 @@ function aiRestrength() {
   }, 260);
 }
 
+/* ================= الذوق المتعلَّم ================= */
+const photoWord = (n) =>
+  n === 1 ? 'صورة واحدة' : n === 2 ? 'صورتين' : n <= 10 ? `${ar(n)} صور` : `${ar(n)} صورة`;
+
+function syncTaste() {
+  const box = $('#tasteNote');
+  if (!S.stats) { box.classList.add('hidden'); return; }
+  const st = TASTE.stats(S.stats.scene);
+  if (!st.total) { box.classList.add('hidden'); return; }
+  box.classList.remove('hidden');
+  const traits = TASTE.topTraits(S.stats.scene);
+  const scene = SCENE_NAMES[S.stats.scene];
+  const el = $('#tasteText');
+  el.innerHTML = '';
+  if (!st.here) {
+    el.textContent = `تعلّمت من ${photoWord(st.total)} — لا شيء بعد عن «${scene}»`;
+    return;
+  }
+  const head = document.createElement('span');
+  head.textContent = `من ${photoWord(st.here)} من «${scene}»: `;
+  el.appendChild(head);
+  if (!traits.length) {
+    el.appendChild(document.createTextNode('اقتراحي يوافق ذوقك'));
+    return;
+  }
+  traits.forEach((t, i) => {
+    if (i) el.appendChild(document.createTextNode(' · '));
+    const b = document.createElement('b');
+    b.textContent = `${t.name} ${t.v > 0 ? '+' : '−'}${ar(Math.round(Math.abs(t.v) * 100))}`;
+    el.appendChild(b);
+  });
+}
+
+/* تُستدعى عند الحفظ أو المشاركة: صورة حفظتها صورة رضيت عنها */
+function learnFromSave() {
+  if (!S.stats || !S.proposed) return;
+  try {
+    const r = TASTE.learn(S.stats.scene, S.proposed, S.base);
+    if (r) syncTaste();
+  } catch { /* التعلّم تحسين لا شرط */ }
+}
+
 /* ================= السجلّ ================= */
 function currentState() {
   return {
@@ -397,7 +452,8 @@ function applyState(st) {
   const qName = (QUALITIES.find((x) => x.id === S.quality) || {}).name;
   $$('#quality button').forEach((b) => b.classList.toggle('on', b.textContent === qName));
 
-  buildCats(); buildSliders(); markThumbs(); syncInfo(); draw();
+  S.proposed = { ...S.base };     // المرجع عند الاستئناف: ما عدتَ إليه
+  buildCats(); buildSliders(); markThumbs(); syncInfo(); syncTaste(); draw();
 }
 
 /* مصغّرة من المظهر الحالي، بمحرّك المصغّرات نفسه */
@@ -825,6 +881,7 @@ async function doShare() {
     if (navigator.canShare && navigator.canShare({ files: [f] })) {
       await navigator.share({ files: [f] });
     } else { download(blob); toast('المشاركة غير مدعومة — حُفظت الصورة'); }
+    learnFromSave();
   } catch (e) {
     if (e && e.name !== 'AbortError') toast('تعذّرت المشاركة: ' + e.message);
   } finally { spin(false); }
@@ -835,6 +892,7 @@ async function doDownload() {
   try {
     const { blob, w, h } = await exportBlob();
     download(blob);
+    learnFromSave();
     toast(`حُفظت ${ar(w)} × ${ar(h)}`);
   } catch (e) { toast('تعذّر الحفظ: ' + e.message); }
   finally { spin(false); }
@@ -965,6 +1023,12 @@ function init() {
     else if (d.type === 'stage') aiState(d.text, 'busy');
   };
 
+  $('#btnTasteReset').onclick = () => {
+    TASTE.reset();
+    syncTaste();
+    if (S.stats) applyAuto(false, true);
+    toast('نسيتُ ما تعلّمته');
+  };
   $('#btnHistClear').onclick = async () => {
     await HIST.clear();
     S.histId = null;
