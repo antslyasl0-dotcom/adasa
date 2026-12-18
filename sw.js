@@ -3,7 +3,7 @@
    نموذج الذكاء الاصطناعي من استعمال أكثر من نواة. GitHub Pages لا يرسل هذه
    الترويسات، فنضيفها هنا — وهذا ما يجعل المعالجة ٣ أضعاف أسرع. */
 
-const V = 'adasa-v14';
+const V = 'adasa-v15';
 const KEEP = (k) => k === V || k.startsWith('adasa-models');
 const FILES = [
   './', './index.html', './css/app.css', './manifest.webmanifest',

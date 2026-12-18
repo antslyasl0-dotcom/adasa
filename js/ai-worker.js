@@ -35,6 +35,9 @@ function setFace(n) {
 }
 
 let det = null, gen = null, ep = 'wasm';
+let detEp = 'wasm', genEp = 'wasm';
+let curModel = null;          // وصف النموذج المحمَّل، لإعادة بنائه عند التراجع
+let badEp = null;             // محرّكات ثبت سقوطها على هذا الجهاز، محفوظة بين الجلسات
 
 /* العامل يعرف نموذجه بنفسه، ولا يعتمد على أن تصفه له الصفحة.
 
@@ -87,7 +90,10 @@ function tx(db, mode, fn) {
   return new Promise((res, rej) => {
     const t = db.transaction(STORE, mode);
     const out = fn(t.objectStore(STORE));
-    t.oncomplete = () => res(out && out.result !== undefined ? out.result : out);
+    /* طلبٌ لم يجد شيئًا نتيجتُه undefined، وكان الشرط حينها يُرجع الطلبَ نفسه
+       بدل اللاشيء. فمن سأل عن مفتاحٍ غائب أُعطي كائن IDBRequest، وهو لا
+       يُنسَخ، فتسقط أوّلُ كتابةٍ تعتمد عليه. يُسأل عن وجود الحقل لا عن قيمته. */
+    t.oncomplete = () => res(out && typeof out === 'object' && 'result' in out ? out.result : out);
     t.onerror = () => rej(t.error);
     t.onabort = () => rej(t.error);
   });
@@ -237,9 +243,40 @@ async function isCached(key) {
   } catch { return false; }
 }
 
-async function makeSession(bytes) {
+/* ذاكرة المحرّكات الساقطة.
+
+   WebGPU قد يبني الجلسة بنجاح ثمّ يسقط عند أوّل تشغيل: يُقسّم المحرّك الرسمَ
+   بين الرسوميات والمعالج، فتصل عقدةً على المعالج بمدخلٍ خاطئ الشكل. وقع هذا
+   على آيفون مع GPEN: «input_shape_size == requested_shape_size was false.
+   Input shape:{3,3}, requested shape:{1,1,4,4}» — نواة التمويه في StyleGAN،
+   وهي ثابتة في الملف، وصلت بشكلٍ غير شكلها.
+
+   السقوط لا يظهر إلّا وقت التشغيل، فلا سبيل إلى استباقه بفحص. فيُجرَّب مرّة،
+   وإن سقط كُتب هنا أنّه لا يصلح لهذا النموذج على هذا الجهاز، ولا يُجرَّب
+   ثانيةً ما دام التخزين قائمًا. */
+async function badList() {
+  if (badEp) return badEp;
+  try {
+    const db = await openDB();
+    badEp = (await tx(db, 'readonly', (s) => s.get('ep:bad'))) || {};
+  } catch { badEp = {}; }
+  return badEp;
+}
+
+async function markBad(tag, p) {
+  const m = await badList();
+  if (m[tag] === p) return;
+  m[tag] = p;
+  try {
+    const db = await openDB();
+    await tx(db, 'readwrite', (s) => s.put(m, 'ep:bad'));
+  } catch { /* التذكّر تحسينٌ لا شرط */ }
+}
+
+async function makeSession(bytes, tag) {
+  const bad = await badList();
   const tries = [];
-  if (navigator.gpu) tries.push('webgpu');
+  if (navigator.gpu && bad[tag] !== 'webgpu') tries.push('webgpu');
   tries.push('wasm');
   let last;
   for (const p of tries) {
@@ -249,7 +286,7 @@ async function makeSession(bytes) {
         graphOptimizationLevel: 'all',
       });
       ep = p;
-      return s;
+      return { session: s, ep: p };
     } catch (e) { last = e; }
   }
   throw last;
@@ -262,7 +299,9 @@ async function initDet() {
     ORT.env.wasm.numThreads = Math.min(4, navigator.hardwareConcurrency || 1);
   }
   const url = new URL('../models/yunet.onnx', self.location).href;
-  det = await makeSession(await fetchModel({ key: url, urls: [url], bytes: 0 }, 'det'));
+  const made = await makeSession(await fetchModel({ key: url, urls: [url], bytes: 0 }, 'det'), 'det:yunet');
+  det = made.session;
+  detEp = made.ep;
 }
 
 // نموذج الترميم: كبير، يُحمَّل عند الطلب فقط
@@ -274,9 +313,43 @@ async function initGen(model) {
   let bytes = await fetchModel(model, 'gen');
   post('stage', { text: 'تهيئة النموذج' });
   try {
-    gen = await makeSession(bytes);
+    const made = await makeSession(bytes, 'gen:' + model.key);
+    gen = made.session;
+    genEp = made.ep;
+    curModel = model;
   } finally {
     bytes = null;
+  }
+}
+
+/* تشغيلٌ يتراجع. إن سقط على WebGPU بُنيت الجلسة من جديد على wasm — والنموذج
+   في التخزين فلا تنزيل — وأُعيدت المحاولة مرّة واحدة. ما بعدها يذهب مباشرةً
+   إلى wasm لأنّ السقوط صار مكتوبًا. */
+async function genRun(feeds) {
+  try {
+    return await gen.run(feeds);
+  } catch (err) {
+    if (genEp !== 'webgpu' || !curModel) throw err;
+    await markBad('gen:' + curModel.key, 'webgpu');
+    post('stage', { text: 'تعذّر تسريع الرسوميات — إعادة المحاولة' });
+    const model = curModel;
+    try { await gen.release(); } catch { /* قد لا يدعمها المحرّك */ }
+    gen = null;
+    await initGen(model);
+    return await gen.run(feeds);
+  }
+}
+
+async function detRun(feeds) {
+  try {
+    return await det.run(feeds);
+  } catch (err) {
+    if (detEp !== 'webgpu') throw err;
+    await markBad('det:yunet', 'webgpu');
+    try { await det.release(); } catch { /* قد لا يدعمها المحرّك */ }
+    det = null;
+    await initDet();
+    return await det.run(feeds);
   }
 }
 
@@ -331,7 +404,7 @@ async function detect(bmp, thr) {
     t[N + i] = px[i * 4 + 1];
     t[2 * N + i] = px[i * 4];
   }
-  const out = await det.run({ input: new ORT.Tensor('float32', t, [1, 3, DET_SIZE, DET_SIZE]) });
+  const out = await detRun({ input: new ORT.Tensor('float32', t, [1, 3, DET_SIZE, DET_SIZE]) });
   return decode(out, scale, thr);
 }
 
@@ -437,7 +510,7 @@ async function run(bmp, opts) {
         inp[c * N + i] = (v - 0.5) / 0.5;
       }
     }
-    const o = await gen.run({ input: new ORT.Tensor('float32', inp, [1, 3, FACE, FACE]) });
+    const o = await genRun({ input: new ORT.Tensor('float32', inp, [1, 3, FACE, FACE]) });
     const raw = o[gen.outputNames[0]].data;
     const out = new Float32Array(3 * N);
     for (let i = 0; i < 3 * N; i++) out[i] = Math.max(0, Math.min(1, raw[i] * 0.5 + 0.5));

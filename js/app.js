@@ -640,10 +640,19 @@ async function applyAI() {
     aiState(`${faceWord(r.faces)} · ${ar((r.ms / 1000).toFixed(1))} ث`, 'on');
     $('#btnAiRun').classList.add('hidden');
   } catch (e) {
+    /* خطأ بلغنا خبرُه ليس انهيارًا: لو مات اللسان لما وصلنا إلى هنا أصلًا.
+       فيُمحى الشاهد، وإلّا اتّهم الفتحةَ القادمةَ بضيق ذاكرةٍ لم يقع. */
+    aiMark.clear();
     aiBar(null);
     aiState('تعذّر');
     $('#btnAiRun').classList.remove('hidden');
-    toast('تعذّر ترميم الوجوه: ' + e.message);
+    /* رسائل المحرّك إنجليزيّة طويلة لا تنفع قارئًا. تُعرض خلاصةٌ عربيّة
+       ويبقى النصّ كاملًا في وحدة التحكّم لمن يفحص. */
+    console.error('ترميم الوجوه:', e);
+    const m = String(e && e.message || e);
+    toast(/OrtRun|ERROR_CODE|ONNXRuntime|Reshape/i.test(m)
+      ? 'تعذّر تشغيل نموذج الترميم على هذا المتصفّح'
+      : 'تعذّر ترميم الوجوه: ' + m);
   } finally {
     S.aiBusy = false;
     spin(false);
