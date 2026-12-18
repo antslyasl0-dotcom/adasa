@@ -33,23 +33,106 @@ const IMG_STORE = 'adasa-claude-img';
    يحمل جواله. */
 const MODEL = 'claude-opus-5-5';
 
-/* ───────────────────────── المفتاح ───────────────────────── */
+/* ───────────────────────── المفتاح ─────────────────────────
 
-export function hasKey() {
-  return !!getKey();
-}
+   المفتاح نصٌّ مكشوف في localStorage ما لم تُعطِه عبارة سرّ. أيّ شيفرة
+   تعمل في الصفحة تقرؤه، ومَن استعار جهازك يفتح أدوات المطوّر ويأخذه.
 
-export function getKey() {
+   فإن أعطيتَ عبارة سرّ، لا يُخزَّن المفتاح بل تُخزَّن مُعمَّاه: مفتاح
+   التعمية يُشتقّ من عبارتك بـ PBKDF2-SHA256 على ٦٠٠٬٠٠٠ دورة وملحٍ
+   عشوائي، والتعمية AES-GCM. العبارة نفسها لا تُكتب في أيّ مكان ولا
+   تُرسَل، وتُسأل مرّة واحدة في الجلسة ثمّ تبقى في الذاكرة حتى تُغلق
+   اللسان. ومن نسيها فلا سبيل إلى استرداد المفتاح — يُمحى ويُدخَل من
+   جديد، فهذا هو معنى ألّا يكون للتطبيق بابٌ خلفيّ. */
+
+const ITER = 600000;
+let unlocked = '';          // المفتاح بعد فكّ التعمية، في الذاكرة وحدها
+
+function raw() {
   try { return localStorage.getItem(KEY_STORE) || ''; } catch { return ''; }
 }
 
-export function setKey(k) {
-  const v = String(k || '').trim();
+function sealed(v) {
+  if (!v || v[0] !== '{') return null;
   try {
-    if (v) localStorage.setItem(KEY_STORE, v);
-    else localStorage.removeItem(KEY_STORE);
-  } catch { /* وضع التصفّح الخاص */ }
-  return !!v;
+    const o = JSON.parse(v);
+    return o && o.v === 1 && o.salt && o.iv && o.ct ? o : null;
+  } catch { return null; }
+}
+
+const b64 = {
+  enc: (b) => btoa(String.fromCharCode(...new Uint8Array(b))),
+  dec: (t) => Uint8Array.from(atob(t), (c) => c.charCodeAt(0)),
+};
+
+async function derive(pass, salt) {
+  const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(pass), 'PBKDF2', false, ['deriveKey']);
+  return crypto.subtle.deriveKey(
+    { name: 'PBKDF2', salt, iterations: ITER, hash: 'SHA-256' },
+    base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt'],
+  );
+}
+
+/** هل عند التطبيق مفتاح أصلًا؟ (معمّى كان أو مكشوفًا) */
+export function hasKey() {
+  return !!raw();
+}
+
+/** هل المفتاح معمّى وينتظر عبارة السرّ؟ */
+export function locked() {
+  return !!sealed(raw()) && !unlocked;
+}
+
+/** هل هو محفوظ معمّى؟ */
+export function isSealed() {
+  return !!sealed(raw());
+}
+
+/** المفتاح جاهزًا للاستعمال، أو '' إن لم يوجد أو كان مقفلًا. */
+export function getKey() {
+  const v = raw();
+  if (sealed(v)) return unlocked;
+  return v;
+}
+
+/** يفكّ قفل المفتاح بعبارة السرّ. يُرجع true عند النجاح. */
+export async function unlock(pass) {
+  const o = sealed(raw());
+  if (!o) return false;
+  try {
+    const k = await derive(String(pass || ''), b64.dec(o.salt));
+    const out = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64.dec(o.iv) }, k, b64.dec(o.ct));
+    const txt = new TextDecoder().decode(out);
+    if (!/^sk-ant-/.test(txt)) return false;
+    unlocked = txt;
+    return true;
+  } catch { return false; }          // عبارة خاطئة: AES-GCM يرفض ولا يخمّن
+}
+
+/** يُنسي المفتاح المفكوك من الذاكرة دون حذفه من التخزين. */
+export function lock() { unlocked = ''; }
+
+/**
+ * يحفظ المفتاح. مع عبارة سرّ يُحفظ معمّى، وبدونها نصًّا مكشوفًا.
+ * يُرجع وعدًا بـ true إن حُفظ.
+ */
+export async function setKey(k, pass) {
+  const v = String(k || '').trim();
+  unlocked = '';
+  try {
+    if (!v) { localStorage.removeItem(KEY_STORE); return false; }
+    const p = String(pass || '');
+    if (!p) { localStorage.setItem(KEY_STORE, v); return true; }
+    const salt = crypto.getRandomValues(new Uint8Array(16));
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const key = await derive(p, salt);
+    const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode(v));
+    localStorage.setItem(KEY_STORE, JSON.stringify({
+      v: 1, salt: b64.enc(salt), iv: b64.enc(iv), ct: b64.enc(ct),
+    }));
+    unlocked = v;
+    return true;
+  } catch { return false; }          // وضع التصفّح الخاص، أو لا crypto.subtle
 }
 
 export function sendsImage() {
@@ -231,7 +314,7 @@ function toOps(out) {
 /* السؤال. يعيد { ops, note, unknown } أو يرمي خطأً بنصٍّ عربي صالح للعرض. */
 export async function ask(sentence, state, imageB64) {
   const key = getKey();
-  if (!key) throw new Error('لا مفتاح');
+  if (!key) throw new Error(locked() ? 'المفتاح معمّى — أدخل عبارة السرّ' : 'لا مفتاح');
 
   const Anthropic = await sdk();
   /* dangerouslyAllowBrowser: الطلب يخرج من المتصفح مباشرةً — وهو المقصود هنا،

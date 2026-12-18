@@ -124,10 +124,32 @@ async function loadFile(file, restore) {
     try { bmp = await createImageBitmap(file, { imageOrientation: 'from-image' }); }
     catch { bmp = await createImageBitmap(file); }
 
+    /* سقف العمل: بالبكسلات لا بالضلع، وبقياسٍ لا بتخمين.
+
+       كان ضلعًا ثابتًا ٤٠٩٦، والضلع مقياسٌ رديء للذاكرة: ٨٠٠٠×١٠٠٠
+       و٤٠٠٠×٤٠٠٠ ضلعُهما يختلف وحجمهما واحد. والسقف يقع عند الفتح، والأصل
+       يُغلق بعده، فالحفظ يخرج من المقصوصة.
+
+       وقياسُ ذروة الذاكرة أثناء ترميم الوجوه على الجهاز نفسه يقول:
+
+         ١٢٫٦ م.ب.ك (السقف القديم)   ١٣٨٥ م.ب
+         ١٦                          ١٥٨٩
+         ٢٠                          ١٨١١
+         ٢٤                          ١٩١٧
+         ٢٨                          ٢٠٨٨
+         (وعند ٢١٥٦ م.ب كان سفاري يقتل اللسان)
+
+       فاختير ١٦ ميغابكسل: أوسع من القديم بالربع، ويبقى دونه خمسمئة م.ب من
+       الفسحة. وما فوقها يَقرب من الحافّة التي انهار عندها الجوال من قبل،
+       وبكسلاتٌ زائدة لا تساوي عودة الانهيار. */
     const eng = S.engine || (S.engine = new Engine($('#view')));
-    const maxT = Math.min(eng.maxTex, 4096);
-    if (Math.max(bmp.width, bmp.height) > maxT) {
-      const k = maxT / Math.max(bmp.width, bmp.height);
+    const MAXPX = 16e6;
+    const k = Math.min(
+      1,
+      eng.maxTex / Math.max(bmp.width, bmp.height),
+      Math.sqrt(MAXPX / (bmp.width * bmp.height)),
+    );
+    if (k < 1) {
       const small = await createImageBitmap(bmp, {
         resizeWidth: Math.round(bmp.width * k), resizeHeight: Math.round(bmp.height * k),
       });
@@ -136,7 +158,7 @@ async function loadFile(file, restore) {
     }
     /* حرّر صور الجلسة السابقة قبل استبدالها */
     for (const old of new Set([S.src, S.aiFull, S.orig, S.bitmap])) {
-      if (old && old !== bmp && old.close) old.close();
+      if (old && old !== bmp) freeImage(old);
     }
     S.src = bmp; S.aiFull = null; S.tilt = null;
     S.crop = (restore && restore.crop) || null;
@@ -202,6 +224,14 @@ async function loadFile(file, restore) {
 }
 
 /* ================= سلسلة القصّ ================= */
+/* تحرير صورةٍ أو لوحة: ImageBitmap تُغلق، واللوحة تُفرَّغ بتصفير مقاسها
+   حتى لا تنتظر كنّاس الذاكرة. */
+function freeImage(x) {
+  if (!x) return;
+  if (x.close) x.close();
+  else if (x.width !== undefined && x.getContext) { x.width = 0; x.height = 0; }
+}
+
 /* يعيد اشتقاق S.orig و S.bitmap من S.src و S.aiFull وحالة القصّ.
    الذكاء الاصطناعي يعمل على الصورة كاملة مرّة واحدة، والقصّ رسمة رخيصة
    فوقها — فتغيير الإطار لا يعيد تسع ثوانٍ من المعالجة. */
@@ -223,7 +253,7 @@ async function rebuildCrop() {
     }
   }
   for (const b of prev) {
-    if (b && b !== S.src && b !== S.aiFull && b !== S.orig && b !== S.bitmap) b.close && b.close();
+    if (b && b !== S.src && b !== S.aiFull && b !== S.orig && b !== S.bitmap) freeImage(b);
   }
   S.iw = S.bitmap.width; S.ih = S.bitmap.height;
 
@@ -397,6 +427,7 @@ async function sayAskNow() {
   const text = $('#sayText').value.trim();
   if (!text) return;
   if (!CLAUDE.hasKey()) { sayCfgToggle(true); return; }
+  if (CLAUDE.locked()) { sayNeedPass(); toast('المفتاح معمّى — أدخل عبارة السرّ.'); return; }
   const res = await sayAskClaude(text);
   if (!res.ok && !res.told) toast('ما فهم Claude هذه الجملة.');
 }
@@ -406,6 +437,13 @@ let sayBusy = false;
 /* يعيد { ok, told }: ok أن خطّةً عُرضت، told أن سبب الإخفاق قد أُبلغ. */
 async function sayAskClaude(text) {
   if (sayBusy) return { ok: false, told: false };
+  /* مفتاحٌ معمّى لا يُستعمل قبل عبارته: تُطلب هنا بدل أن يسقط الطلب
+     برسالةٍ عن مفتاحٍ مفقود، والمفتاح موجود. */
+  if (CLAUDE.locked()) {
+    sayNeedPass();
+    toast('المفتاح معمّى — أدخل عبارة السرّ.');
+    return { ok: false, told: true };
+  }
   sayBusy = true;
   const go = $('#sayGo');
   const was = go.textContent;
@@ -445,9 +483,21 @@ async function sayAskClaude(text) {
 function syncSayCfg() {
   const on = CLAUDE.hasKey();
   $('#sayAsk').classList.toggle('hidden', !on);
-  $('#sayCfg').textContent = on ? 'Claude: مفعّل' : 'إعدادات Claude';
+  $('#sayCfg').textContent = on ? (CLAUDE.locked() ? 'Claude: مقفل' : 'Claude: مفعّل') : 'إعدادات Claude';
   $('#sayImg').checked = CLAUDE.sendsImage();
-  if (on) $('#sayKey').placeholder = 'محفوظ — اكتب مفتاحًا جديدًا لتبديله';
+  $('#sayUnlock').classList.toggle('hidden', !CLAUDE.locked());
+  if (on) {
+    $('#sayKey').placeholder = CLAUDE.isSealed()
+      ? 'محفوظ معمّى — اكتب مفتاحًا جديدًا لتبديله'
+      : 'محفوظ — اكتب مفتاحًا جديدًا لتبديله';
+  }
+}
+
+/* يفتح لوحة الإعدادات على حقل عبارة السرّ. */
+function sayNeedPass() {
+  sayCfgToggle(true);
+  $('#sayUnlock').classList.remove('hidden');
+  $('#sayPassIn').focus();
 }
 
 function sayCfgToggle(force) {
@@ -593,12 +643,35 @@ function syncAI() {
     if (!has) {
       aiState(`${faceWord(S.aiFaces)} — غير مفعّل`);
       run.classList.add('hidden');
+      $('#btnAiForget').classList.add('hidden');
       return;
     }
     /* الزرّ يظهر ما لم يكن الترميم مطبَّقًا بالفعل على هذه الصورة. */
     run.classList.toggle('hidden', !!S.aiFull && S.aiFull !== S.src);
+    $('#btnAiForget').classList.remove('hidden');
     if (AI_CRASHED) aiState('توقّف آخر مرة لضيق ذاكرة المتصفح — جرّب ثانية');
   });
+}
+
+/* حذف النموذج المخزَّن: ٧٢ م.ب كانت تسكن الجهاز بلا زرٍّ يُخرجها، فلا
+   سبيل إلى استردادها إلّا من إعدادات المتصفّح. */
+async function aiForget() {
+  if (!S.ai || S.aiBusy) return;
+  const btn = $('#btnAiForget');
+  btn.disabled = true;
+  try {
+    await S.ai.forget();
+    if (S.aiFull && S.aiFull !== S.src) freeImage(S.aiFull);
+    S.aiFull = null;
+    await rebuildCrop();
+    syncSave();
+    btn.classList.add('hidden');
+    aiMark.clear();
+    syncAI();
+    toast('حُذف النموذج — رجعت ٧٢ م.ب إلى جهازك');
+  } catch (e) {
+    toast('تعذّر حذف النموذج: ' + (e && e.message || e));
+  } finally { btn.disabled = false; }
 }
 
 function aiState(text, cls) {
@@ -632,18 +705,29 @@ async function applyAI() {
       $('#aiBox').classList.add('hidden');
       return;
     }
-    if (S.aiFull && S.aiFull !== S.src) S.aiFull.close && S.aiFull.close();
+    if (S.aiFull && S.aiFull !== S.src) freeImage(S.aiFull);
     S.aiFull = r.bitmap;
     S.aiFaces = r.faces;
     await rebuildCrop();
     syncSave();
     aiState(`${faceWord(r.faces)} · ${ar((r.ms / 1000).toFixed(1))} ث`, 'on');
+    /* النموذج يُخرج وجهًا بمقاس ٢٥٦، فإن كان الوجه في صورتك أكبر من ذلك
+       فالأصل أدقّ ممّا يضيفه. المزجة تُخفَّض تلقائيًا، ويُقال السبب بدل أن
+       يُترك المستخدم يتساءل لِمَ لم يتغيّر شيء. */
+    const note = $('#aiNote');
+    const soft = r.fit != null && r.fit < 0.5;
+    note.classList.toggle('hidden', !soft);
+    if (soft) {
+      note.textContent = 'الوجه في صورتك أكبر ممّا يُخرجه النموذج (٢٥٦ بكسل)، '
+        + 'فخُفِّضت المزجة حفاظًا على تفاصيل الأصل.';
+    }
     $('#btnAiRun').classList.add('hidden');
   } catch (e) {
     /* خطأ بلغنا خبرُه ليس انهيارًا: لو مات اللسان لما وصلنا إلى هنا أصلًا.
        فيُمحى الشاهد، وإلّا اتّهم الفتحةَ القادمةَ بضيق ذاكرةٍ لم يقع. */
     aiMark.clear();
     aiBar(null);
+    $('#aiNote').classList.add('hidden');
     aiState('تعذّر');
     $('#btnAiRun').classList.remove('hidden');
     /* رسائل المحرّك إنجليزيّة طويلة لا تنفع قارئًا. تُعرض خلاصةٌ عربيّة
@@ -665,7 +749,7 @@ function aiRestrength() {
   clearTimeout(aiTimer);
   aiTimer = setTimeout(() => {
     if (S.aiAmt === 0) {
-      if (S.aiFull && S.aiFull !== S.src) S.aiFull.close && S.aiFull.close();
+      if (S.aiFull && S.aiFull !== S.src) freeImage(S.aiFull);
       S.aiFull = null;
       rebuildCrop().then(() => { syncSave(); aiState('متوقف'); });
     } else applyAI();
@@ -1060,6 +1144,9 @@ function buildSliders() {
     const lab = document.createElement('label');
     lab.textContent = a.name;
     const inp = document.createElement('input');
+    /* العنوان نصٌّ بجانب المنزلق لا مرتبطٌ به، فقارئ الشاشة يقول «منزلق»
+       ولا يقول أيّ منزلق. الاسم يُعلَّق على المنزلق نفسه. */
+    inp.setAttribute('aria-label', a.name);
     inp.type = 'range'; inp.min = a.min; inp.max = a.max; inp.step = a.step;
     inp.value = S.base[a.id] || 0;
     if (a.grad) inp.className = 'g-' + a.grad;
@@ -1106,6 +1193,8 @@ function buildMixer() {
     const lab = document.createElement('label');
     lab.textContent = names[key];
     const inp = document.createElement('input');
+    const band = BANDS.find((b) => b.id === S.band);
+    inp.setAttribute('aria-label', `${names[key]} — ${band ? band.name : ''}`.trim());
     inp.type = 'range'; inp.min = -1; inp.max = 1; inp.step = 0.01;
     inp.value = S.base.hsl[S.band][key] || 0;
     const out = document.createElement('output');
@@ -1322,6 +1411,7 @@ function init() {
     $('#aiAmtV').textContent = ar(e.target.value) + '٪';
     aiRestrength();
   };
+  $('#btnAiForget').onclick = aiForget;
   $('#btnAiGet').onclick = async () => {
     $('#btnAiGet').disabled = true;
     aiState('جارٍ التنزيل…', 'busy');
@@ -1331,6 +1421,7 @@ function init() {
       await S.ai.loadModel();
       $('#aiAsk').classList.add('hidden');
       $('#aiBody').classList.remove('hidden');
+      $('#btnAiForget').classList.remove('hidden');
       await applyAI();
     } catch (e) {
       aiBar(null);
@@ -1361,19 +1452,40 @@ function init() {
     CLAUDE.setSendsImage(e.target.checked);
     if (e.target.checked) toast('ستُرسَل معاينة مصغّرة مع كل سؤال لـ Claude.');
   };
-  $('#sayKeySave').onclick = () => {
+  $('#sayKeySave').onclick = async () => {
     const v = $('#sayKey').value.trim();
+    const pass = $('#sayPass').value;
     if (!v) { toast('اكتب المفتاح أولًا.'); return; }
     if (!/^sk-ant-/.test(v)) { toast('هذا لا يشبه مفتاح Claude (يبدأ بـ sk-ant-).'); return; }
-    CLAUDE.setKey(v);
-    $('#sayKey').value = '';
-    syncSayCfg();
-    $('#sayPanel').classList.add('hidden');
-    toast('حُفظ المفتاح في هذا الجهاز.');
+    const btn = $('#sayKeySave');
+    btn.disabled = true;
+    try {
+      const ok = await CLAUDE.setKey(v, pass);
+      if (!ok) { toast('تعذّر حفظ المفتاح في هذا المتصفح.'); return; }
+      $('#sayKey').value = '';
+      $('#sayPass').value = '';
+      syncSayCfg();
+      $('#sayPanel').classList.add('hidden');
+      toast(pass ? 'حُفظ المفتاح معمّى بعبارتك.' : 'حُفظ المفتاح في هذا الجهاز.');
+    } finally { btn.disabled = false; }
   };
-  $('#sayKeyDrop').onclick = () => {
-    CLAUDE.setKey('');
+  $('#sayPassGo').onclick = async () => {
+    const btn = $('#sayPassGo');
+    btn.disabled = true;
+    try {
+      const ok = await CLAUDE.unlock($('#sayPassIn').value);
+      $('#sayPassIn').value = '';
+      if (!ok) { toast('عبارة السرّ لا تفتح المفتاح.'); return; }
+      syncSayCfg();
+      $('#sayPanel').classList.add('hidden');
+      toast('فُتح المفتاح لهذه الجلسة.');
+    } finally { btn.disabled = false; }
+  };
+  $('#sayPassIn').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); $('#sayPassGo').click(); } };
+  $('#sayKeyDrop').onclick = async () => {
+    await CLAUDE.setKey('');
     $('#sayKey').value = '';
+    $('#sayPass').value = '';
     $('#sayKey').placeholder = 'sk-ant-…';
     syncSayCfg();
     toast('مُسِح المفتاح.');

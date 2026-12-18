@@ -554,6 +554,15 @@ self.onmessage = async (e) => {
       await initDet();
       const f = await detect(e.data.bitmap, e.data.threshold ?? 0.6);
       self.postMessage({ id, ok: true, result: { count: f.length, faces: f.map(x => ({ score: x.score, box: x.box })) } });
+    } else if (cmd === 'forget') {
+      /* يُطلق النموذج من الذاكرة ثمّ يمحو قطعه من التخزين: ٧٢ م.ب ترجع
+         إلى الجهاز. التنزيل يعود عند أوّل طلبٍ بعدها. */
+      const m = genModel(e.data);
+      if (gen) { try { await gen.release(); } catch { /* قد لا تُدعم */ } gen = null; }
+      curModel = null;
+      const db = await openDB();
+      await storeDrop(db, m.key);
+      self.postMessage({ id, ok: true, result: { forgotten: true } });
     } else if (cmd === 'run') {
       const r = await run(e.data.bitmap, e.data.opts || {});
       self.postMessage({ id, ok: true, result: r }, r.faces.map(f => f.rgba.buffer));

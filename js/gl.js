@@ -95,10 +95,20 @@ export class Engine {
     return t;
   }
 
+  /* موضع المتغيّر يخصّ برنامجه، فالمفتاح هو البرنامج نفسه لا بادئةٌ تصفه.
+
+     كان المفتاح نصًّا: `'m:'` للبرنامج الرئيس و`'b:'` لما سواه. والبرامج
+     ثلاثة لا اثنان، فتقاسم التمويهُ وفكُّ الالتفاف البادئةَ نفسها، وفيهما
+     معًا متغيّر اسمه uDir. فمن سأل أوّلًا ملك المفتاح، ثمّ أُعطي الآخرُ
+     موضعًا من غير برنامجه، فرفضه WebGL وأسقط الأمر صامتًا: بقي اتجاه فكّ
+     الالتفاف صفرًا، فكانت الخوارزمية تلتفّ بنواةٍ محايدة وتُخرج ما دخل —
+     منزلق «استرجاع التفاصيل» لا يفعل شيئًا، ويُنفق تمريراتٍ كاملة في كل
+     رسمة. خريطةٌ لكلّ برنامج تُغلق الباب مهما زاد عدد البرامج. */
   loc(prog, name) {
-    const key = (prog === this.pMain ? 'm:' : 'b:') + name;
-    if (!this.uloc.has(key)) this.uloc.set(key, this.gl.getUniformLocation(prog, name));
-    return this.uloc.get(key);
+    let m = this.uloc.get(prog);
+    if (!m) this.uloc.set(prog, (m = new Map()));
+    if (!m.has(name)) m.set(name, this.gl.getUniformLocation(prog, name));
+    return m.get(name);
   }
 
   /* رفع الصورة إلى الذاكرة الرسومية مرة واحدة */

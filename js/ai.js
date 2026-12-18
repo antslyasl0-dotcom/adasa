@@ -4,30 +4,23 @@
    وعامل من نسختين مختلفتين لا يتفقان على وصف يتبدّل، فجُعل الوصف في طرف
    واحد. وهنا لا يُرسَل شيء إلا إذا اختار المستخدم نموذجًا آخر صراحةً عبر
    ?model=... في العنوان أو window.ADASA_MODEL_URL. */
-/* نماذج بديلة يختارها من أراد بـ ?gen=…
+/* نموذجٌ آخر، للاختبار وحده.
 
-   الافتراضي GPEN-BFR-256، وهو ما يحتمله الجوال. وGFPGAN-512 أدقّ في الوجه
-   الكبير لكنه يطلب ضعف الذاكرة ونحو ثماني أضعاف الزمن — صالحٌ على حاسوب،
-   قاتلٌ على سفاري في الجوال. ويبقى في المستودع ليُقاس به لا ليُفرض. */
-const ALT = {
-  'gfpgan512': {
-    key: 'gfpgan-1.4-fp16',
-    urls: [0, 1, 2, 3].map((i) => new URL(`./models/gfpgan/p${i}.bin`, location.href).href),
-    bytes: 170189529,
-    face: 512,
-  },
-};
+   كان هنا بابٌ ثانٍ: ?gen=gfpgan512 يُنزّل GFPGAN-512 من المستودع. وقد
+   أُغلق لسببين: النموذج ١٦٢ م.ب كان يرقد في المستودع ولا يُطلب، وقياسُ
+   ذروته ٢١٥٦ م.ب — أي الحافّة نفسها التي كان سفاري يقتل اللسان عندها.
+   فكان بابًا موثَّقًا يؤدّي إلى الانهيار الذي خرجنا منه.
 
+   ويبقى ?model= لتجربة نموذجٍ أثناء التطوير، ومقصورًا على ملفّات الموقع
+   نفسه: عنوانٌ خارجيّ في رابطٍ يُرسَل إليك كان يجعل التطبيق يُنزّل ما لا
+   تعرف على حسابك. */
 const MODEL = (() => {
   try {
-    const p = new URLSearchParams(location.search);
-    const g = p.get('gen');
-    if (g && ALT[g]) return ALT[g];
-    const q = p.get('model') || self.ADASA_MODEL_URL;
-    if (q) {
-      const href = new URL(q, location.href).href;
-      return { key: href, urls: [href], bytes: 0 };
-    }
+    const q = new URLSearchParams(location.search).get('model') || self.ADASA_MODEL_URL;
+    if (!q) return null;
+    const u = new URL(q, location.href);
+    if (u.origin !== location.origin) return null;
+    return { key: u.href, urls: [u.href], bytes: 0 };
   } catch { /* تجاهل */ }
   return null;          // لا وصف: العامل يستعمل نموذجه الافتراضي
 })();
@@ -40,6 +33,7 @@ export class FaceAI {
     this.ready = false;
     this.loading = null;
     this.ep = null;
+    this._cache = null;       // آخر رقعاتٍ مرمّمة، لتُركَّب بقوّةٍ أخرى بلا تشغيل
     this.onStage = null;      // ({text}) أو ({label, pct})
   }
 
@@ -110,11 +104,38 @@ export class FaceAI {
    * يرمّم كل وجه في الصورة ويعيد ImageBitmap جديدة.
    * يرجّع null إن لم يُعثر على وجه — فيبقى الأصل كما هو.
    */
+  /* الرقعة تُحسب مرّة، والقوّة تُركَّب.
+
+     كانت كلّ لمسةٍ لمنزلق القوّة تُعيد الكشفَ والاستدلال كاملين — ثانيتان
+     هنا، وأضعافها على الجوال — وذلك بلا سبب منذ صار المزج في قناة الشفافية:
+     القوّة لم تعد تدخل في حساب النموذج، بل هي ضربٌ في شفافية الرقعة. فتُطلب
+     الرقعة بقوّةٍ كاملة وتُخزَّن، ثمّ تُركَّب بأيّ قوّةٍ بلا تشغيل. أربع
+     رقعات ٢٥٦×٢٥٦ تشغل نحو ميغابايت، فالثمن لا يُذكر. */
+  _fresh(bitmap, o) {
+    const c = this._cache;
+    return !!c && c.src === bitmap && c.threshold === o.threshold
+      && c.maxFaces === o.maxFaces && c.tone === o.tone;
+  }
+
+  /* يمحو النموذج المخزَّن ويُفرغ ما في الذاكرة. */
+  async forget() {
+    this._cache = null;
+    if (!this.worker) this._spawn();
+    return this._call('forget', { model: MODEL });
+  }
+
   async enhance(bitmap, { strength = 1, threshold = 0.6, maxFaces = 4, tone = true } = {}) {
     await this.init();
-    // نسخة للعامل (ImageBitmap تُنقل ولا تُنسخ)
-    const copy = await createImageBitmap(bitmap);
-    const r = await this._call('run', { bitmap: copy, opts: { strength, threshold, maxFaces, tone, model: MODEL } }, [copy]);
+    let r;
+    if (this._fresh(bitmap, { threshold, maxFaces, tone })) {
+      r = this._cache.r;
+    } else {
+      // نسخة للعامل (ImageBitmap تُنقل ولا تُنسخ)
+      const copy = await createImageBitmap(bitmap);
+      /* القوّة واحدٌ دائمًا في العامل: الشفافية تخرج كاملة وتُخفَّض هنا. */
+      r = await this._call('run', { bitmap: copy, opts: { strength: 1, threshold, maxFaces, tone, model: MODEL } }, [copy]);
+      this._cache = { src: bitmap, threshold, maxFaces, tone, r };
+    }
     if (!r.faces.length) return { bitmap: null, faces: 0, ms: r.ms, ep: r.ep };
 
     const cv = document.createElement('canvas');
@@ -130,16 +151,28 @@ export class FaceAI {
     tile.width = tile.height = side;
     const tx = tile.getContext('2d');
 
+    const amt = Math.max(0, Math.min(1, strength));
     for (const f of r.faces) {
+      /* ImageData تُكتب كما هي بلا احترام globalAlpha، فالقوّة تُطبَّق عند
+         رسم الرقعة لا عند كتابتها. */
       tx.putImageData(new ImageData(f.rgba, side, side), 0, 0);
       const m = f.inv;
       cx.save();
+      cx.globalAlpha = amt;
       cx.setTransform(m[0], m[3], m[1], m[4], m[2], m[5]);
       cx.imageSmoothingQuality = 'high';
       cx.drawImage(tile, 0, 0);
       cx.restore();
     }
-    return { bitmap: await createImageBitmap(cv), faces: r.faces.length, ms: r.ms, ep: r.ep };
+    /* اللوحة نفسها تُرجَع، لا نسخةٌ منها.
+
+       كان يُبنى منها ImageBitmap، فتبقى نسختان كاملتان من صورةٍ قد تبلغ
+       ٢٤ ميغابكسل — نحو ١٠٠ م.ب تُنفق بلا فائدة. وكلّ ما بعدها (القصّ،
+       الرفع إلى المعالج الرسومي) يقبل اللوحة كما يقبل الصورة. */
+    /* أصغر نسبة ملاءمة: كم صُغِّر أكبر وجهٍ ليدخل النموذج. أقلّ من واحد
+       يعني أن الأصل أدقّ ممّا يُخرجه النموذج، فيُقال للمستخدم. */
+    const fit = Math.min(...r.faces.map((f) => f.fit || 1));
+    return { bitmap: cv, faces: r.faces.length, fit, ms: r.ms, ep: r.ep };
   }
 
   dispose() {

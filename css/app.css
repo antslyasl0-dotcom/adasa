@@ -36,7 +36,11 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 .icon svg{width:21px;height:21px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
 
 /* ===== المسرح ===== */
-#stage{flex:1 1 auto;position:relative;display:grid;place-items:center;min-height:0;padding:6px 10px;overflow:hidden}
+/* الضغط المطوّل يُظهر «قبل». ولمّا سُمح بالتكبير بالأصابع صار المتصفّح
+   يلتقط لمسة الإصبع الواحد للسحب فيُلغي المؤشّر قبل أن يكتمل الضغط. و
+   pinch-zoom يمنع السحب بإصبعٍ واحد ويُبقي التكبير بإصبعين: فتبقى المقارنة
+   ويبقى التكبير. */
+#stage{flex:1 1 auto;position:relative;display:grid;place-items:center;min-height:0;padding:6px 10px;overflow:hidden;touch-action:pinch-zoom}
 #view{max-width:100%;max-height:100%;border-radius:10px;display:block;background:#000;
   box-shadow:0 8px 34px rgba(0,0,0,.6)}
 .badge{position:absolute;top:14px;inset-inline-start:18px;background:rgba(0,0,0,.72);
@@ -46,8 +50,17 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 @keyframes sp{to{transform:rotate(360deg)}}
 
 /* ===== اللوحات ===== */
-#panelWrap{flex:0 0 auto;background:var(--panel);border-top:1px solid var(--line);
-  border-radius:16px 16px 0 0;padding:12px 14px 10px;min-height:168px}
+/* اللوحة تأخذ ما تحتاج، لا ما تشاء.
+
+   كانت `flex:0 0 auto` بلا سقف، فتمدّدت بمحتواها — صندوق الوصف واقتراحاته
+   وأزرار الضبط ولوحة الترميم — حتى لم يبقَ للصورة إلّا شريطٌ من اثني عشر
+   بكسلًا على شاشة الجوال. وهو تطبيق صور، فالصورة أولى بالمساحة.
+
+   الآن: سقفٌ ٤٤٪ من الشاشة وتمرير داخليّ عند الحاجة، فيبقى للصورة نحو ثلثها
+   مهما طال المحتوى. */
+#panelWrap{flex:0 1 auto;background:var(--panel);border-top:1px solid var(--line);
+  border-radius:16px 16px 0 0;padding:12px 14px 10px;min-height:168px;
+  max-height:44%;overflow-y:auto;overscroll-behavior:contain}
 .panel{display:flex;flex-direction:column;gap:11px}
 .info{font-size:12.5px;color:var(--dim);background:var(--panel2);border-radius:10px;padding:8px 11px;
   text-align:center;min-height:33px;display:flex;align-items:center;justify-content:center}
@@ -277,3 +290,12 @@ input[type=range].g-tint::-webkit-slider-runnable-track{background:linear-gradie
 #sayKey:focus { outline: none; border-color: var(--accent); }
 .say-panel .toggle { margin: 4px 0 2px; }
 .say-panel .row2 { margin-top: 12px; }
+
+.say-unlock { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
+#sayPass, #sayPassIn {
+  width: 100%; padding: 10px 12px; border-radius: 10px;
+  border: 1px solid var(--line); background: var(--bg); color: var(--fg); font: inherit;
+}
+.say-unlock .row2 { grid-template-columns: 1fr auto; }
+
+.ai-note { margin: 6px 0 0; font-size: 12px; line-height: 1.6; color: var(--dim2); }
