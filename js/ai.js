@@ -4,9 +4,26 @@
    وعامل من نسختين مختلفتين لا يتفقان على وصف يتبدّل، فجُعل الوصف في طرف
    واحد. وهنا لا يُرسَل شيء إلا إذا اختار المستخدم نموذجًا آخر صراحةً عبر
    ?model=... في العنوان أو window.ADASA_MODEL_URL. */
+/* نماذج بديلة يختارها من أراد بـ ?gen=…
+
+   الافتراضي GPEN-BFR-256، وهو ما يحتمله الجوال. وGFPGAN-512 أدقّ في الوجه
+   الكبير لكنه يطلب ضعف الذاكرة ونحو ثماني أضعاف الزمن — صالحٌ على حاسوب،
+   قاتلٌ على سفاري في الجوال. ويبقى في المستودع ليُقاس به لا ليُفرض. */
+const ALT = {
+  'gfpgan512': {
+    key: 'gfpgan-1.4-fp16',
+    urls: [0, 1, 2, 3].map((i) => new URL(`./models/gfpgan/p${i}.bin`, location.href).href),
+    bytes: 170189529,
+    face: 512,
+  },
+};
+
 const MODEL = (() => {
   try {
-    const q = new URLSearchParams(location.search).get('model') || self.ADASA_MODEL_URL;
+    const p = new URLSearchParams(location.search);
+    const g = p.get('gen');
+    if (g && ALT[g]) return ALT[g];
+    const q = p.get('model') || self.ADASA_MODEL_URL;
     if (q) {
       const href = new URL(q, location.href).href;
       return { key: href, urls: [href], bytes: 0 };
@@ -106,12 +123,15 @@ export class FaceAI {
     const cx = cv.getContext('2d');
     cx.drawImage(bitmap, 0, 0);
 
+    /* مقاس الرقعة يأتي من البيانات نفسها لا من رقمٍ مكتوب هنا: النماذج تختلف
+       (GPEN يُخرج ٢٥٦ وGFPGAN ٥١٢)، ورقمٌ ثابت يكسر التطبيق عند كل تبديل. */
+    const side = Math.round(Math.sqrt(r.faces[0].rgba.length / 4));
     const tile = document.createElement('canvas');
-    tile.width = tile.height = 512;
+    tile.width = tile.height = side;
     const tx = tile.getContext('2d');
 
     for (const f of r.faces) {
-      tx.putImageData(new ImageData(f.rgba, 512, 512), 0, 0);
+      tx.putImageData(new ImageData(f.rgba, side, side), 0, 0);
       const m = f.inv;
       cx.save();
       cx.setTransform(m[0], m[3], m[1], m[4], m[2], m[5]);

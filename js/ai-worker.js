@@ -13,13 +13,26 @@ const DB_NAME = 'adasa-models';
 const STORE = 'chunks';
 const CHUNK = 16 * 1024 * 1024;   // تخزين المتصفح يرفض الملفات الكبيرة كقطعة واحدة
 const DET_SIZE = 640;
-const FACE = 512;
 
-// قالب المحاذاة القياسي (FFHQ) بمقاس ٥١٢: عين يمنى، عين يسرى، أنف، طرفا الفم
-const TEMPLATE = [
+/* قالب المحاذاة القياسي (FFHQ) بمقاس ٥١٢: عين يمنى، عين يسرى، أنف، طرفا الفم.
+   يُقاس إلى مقاس النموذج المستعمل، فالقالب نسبةٌ لا بكسلات. */
+const TEMPLATE_512 = [
   [192.98138, 239.94708], [318.90277, 240.19366], [256.63416, 314.01935],
   [201.26117, 371.41043], [313.08905, 371.15118],
 ];
+
+/* مقاس الوجه الذي يقبله النموذج الحالي. متغيّر لأن النماذج تختلف: GFPGAN
+   يأخذ ٥١٢ وGPEN-BFR يأخذ ٢٥٦، والفرق بينهما في الذاكرة أضعاف. */
+let FACE = 256;
+let TEMPLATE = TEMPLATE_512.map(([x, y]) => [x * (FACE / 512), y * (FACE / 512)]);
+let MASK = null;
+
+function setFace(n) {
+  if (n === FACE && MASK) return;
+  FACE = n;
+  TEMPLATE = TEMPLATE_512.map(([x, y]) => [x * (n / 512), y * (n / 512)]);
+  MASK = buildMask(n);
+}
 
 let det = null, gen = null, ep = 'wasm';
 
@@ -28,10 +41,22 @@ let det = null, gen = null, ep = 'wasm';
    سبب ذلك واقعة: صفحة قديمة مع عامل جديد، فأرسلت وصفًا بالشكل القديم وسقط
    التنزيل. الآن الوصف هنا، والصفحة لا ترسل شيئًا إلا حين يختار المستخدم
    نموذجًا آخر صراحةً عبر ?model=. فأيّ نسختين تلتقيان تعملان. */
+/* GPEN-BFR-256 بدل GFPGAN-512.
+
+   السبب ليس الحجم على القرص بل الذاكرة وقت التشغيل. قياسٌ على المتصفح نفسه:
+
+                         التنزيل   ذروة بناء الجلسة   الذروة الكلّية   الاستدلال
+     GFPGAN 512 fp16     ١٧١ م.ب        ٥٨٦ م.ب        ١١٣٥ م.ب        ١٣٫٢ ث
+     GPEN-BFR 256         ٨٢ م.ب        ٣٤٨ م.ب         ٤٧٣ م.ب        ٠٫٧٩ ث
+
+   ١١٣٥ م.ب فوق ما يحتمله سفاري على الجوال، فكان يقتل اللسان ويُعيد تحميل
+   الصفحة كلّما فُتحت صورة فيها وجه. والثمن أن الوجه يُرمَّم عند ٢٥٦ بكسل لا
+   ٥١٢ — وهو أنعم في الوجه الكبير جدًا، لكنه يعمل. */
 const GEN = {
-  key: 'gfpgan-1.4-fp16',
-  urls: [0, 1, 2, 3].map((i) => new URL(`../models/gfpgan/p${i}.bin`, self.location).href),
-  bytes: 170189529,
+  key: 'gpen-bfr-256',
+  urls: [0, 1].map((i) => new URL(`../models/gpen/p${i}.bin`, self.location).href),
+  bytes: 75792988,
+  face: 256,
 };
 
 /* الصفحة لا ترسل وصفًا إلا إذا اختار المستخدم نموذجًا آخر. وأي رسالة من
@@ -39,7 +64,10 @@ const GEN = {
    الافتراضي بدل أن تُسقط التنزيل. */
 function genModel(data) {
   const m = data && data.model;
-  return m && Array.isArray(m.urls) && m.urls.length ? m : GEN;
+  if (!(m && Array.isArray(m.urls) && m.urls.length)) return GEN;
+  /* وصفٌ من الصفحة قد لا يذكر المقاس: الافتراض ٥١٢ وهو مقاس نماذج الترميم
+     الشائعة، ومن أراد غيره ذكره. */
+  return { ...m, face: m.face || 512 };
 }
 
 /* ───────────────────────── تحميل النماذج ───────────────────────── */
@@ -159,7 +187,7 @@ async function fetchModel(model, label) {
   try { db = await openDB(); } catch { /* بلا تخزين — ينزّل في كل مرة */ }
 
   if (db) {
-    await sweepOld(db);
+    await sweepOld(db, key);
     try {
       const hit = await storeGet(db, key);
       if (hit) { post('progress', { label, pct: 1 }); return hit; }
@@ -182,12 +210,18 @@ async function fetchModel(model, label) {
 /* النسخة السابقة كانت تخزّن نموذج fp32 بمفتاح عنوانه على HuggingFace.
    بعد الانتقال إلى fp16 لم يعد يُقرأ، فيبقى ٣٢٤ م.ب معلّقة في تخزين الجهاز.
    يُحذف مرّة واحدة بهدوء. */
-const OLD_KEYS = ['https://huggingface.co/Neus/GFPGANv1.4/resolve/main/GFPGANv1.4.onnx'];
+const OLD_KEYS = [
+  'https://huggingface.co/Neus/GFPGANv1.4/resolve/main/GFPGANv1.4.onnx',
+  'gfpgan-1.4-fp16',   // ١٦٢ م.ب كان يُنفد ذاكرة سفاري
+];
 let swept = false;
-async function sweepOld(db) {
+/* يمسح نماذجَ لم نَعُد نستعملها من تخزين المتصفح. ويُستثنى النموذج المستعمل
+   الآن: من اختار الكبير بـ ?gen= لا يُمسح من تحته فيُعاد تنزيله كل مرّة. */
+async function sweepOld(db, keep) {
   if (swept) return;
   swept = true;
   for (const k of OLD_KEYS) {
+    if (k === keep) continue;
     try {
       const meta = await tx(db, 'readonly', (s) => s.get(k + ':meta'));
       if (meta) await storeDrop(db, k);
@@ -329,18 +363,19 @@ function invert(m) {
 
 /* ───────────────────────── الترميم ───────────────────────── */
 
-// قناع ناعم الأطراف في فضاء الوجه المحاذى
-const MASK = (() => {
-  const m = new Float32Array(FACE * FACE);
-  const inset = 14, feather = 42;
-  for (let y = 0; y < FACE; y++) {
-    for (let x = 0; x < FACE; x++) {
-      const d = Math.min(x - inset, y - inset, FACE - 1 - inset - x, FACE - 1 - inset - y);
-      m[y * FACE + x] = Math.max(0, Math.min(1, d / feather));
+/* قناع ناعم الأطراف في فضاء الوجه المحاذى. المقادير نسبة من المقاس حتى
+   تبقى الحافة بالنعومة نفسها في ٢٥٦ وفي ٥١٢. */
+function buildMask(n) {
+  const m = new Float32Array(n * n);
+  const inset = n * (14 / 512), feather = n * (42 / 512);
+  for (let y = 0; y < n; y++) {
+    for (let x = 0; x < n; x++) {
+      const d = Math.min(x - inset, y - inset, n - 1 - inset - x, n - 1 - inset - y);
+      m[y * n + x] = Math.max(0, Math.min(1, d / feather));
     }
   }
   return m;
-})();
+}
 
 // يطابق متوسط وانحراف كل قناة بالأصل حتى لا تختلف البشرة عن الرقبة
 function matchTone(out, src) {
@@ -369,7 +404,9 @@ async function run(bmp, opts) {
   await initDet();
   const faces = await detect(bmp, opts.threshold ?? 0.6);
   if (!faces.length) return { faces: [], ms: Math.round(performance.now() - t0), ep };
-  await initGen(genModel(opts));
+  const model = genModel(opts);
+  setFace(model.face || 512);
+  await initGen(model);
 
   const cv = new OffscreenCanvas(FACE, FACE);
   const cx = cv.getContext('2d', { willReadFrequently: true });
@@ -380,6 +417,11 @@ async function run(bmp, opts) {
   for (let f = 0; f < limit; f++) {
     post('stage', { text: `ترميم الوجه ${f + 1} من ${limit}` });
     const M = similarity(faces[f].lm, TEMPLATE);
+    /* كم يُصغَّر الوجه ليدخل النموذج. أقلّ من واحد يعني أن الأصل أكبر ممّا
+       يُخرجه النموذج — فليس عنده ما يضيفه، وإلصاق خرجه كاملًا يمحو تفاصيل
+       موجودة. قياس على وجه ٨١٠ بكسل: حدّة منطقة العين تهوي من ٩٩ إلى ٣٫٤.
+       فتُخفَّض المزجة بقدر ما يَفضُل الأصل على النموذج. */
+    const fit = Math.sqrt(M[0] * M[0] + M[3] * M[3]);
     cx.setTransform(M[0], M[3], M[1], M[4], M[2], M[5]);
     cx.clearRect(0, 0, FACE, FACE);
     cx.drawImage(bmp, 0, 0);
@@ -402,15 +444,19 @@ async function run(bmp, opts) {
 
     if (opts.tone !== false) matchTone(out, src);
 
-    const k = opts.strength ?? 1;
+    /* المزج في الشفافية لا في اللون.
+
+       كان يُمزج هنا: `src*(1-k) + out*k`. وكلاهما في مساحة ٢٥٦، أي أن الأصل
+       فقد تفاصيله قبل أن يُمزج — فمهما خُفّضت k بقي الناتج مهروسًا. الآن
+       تخرج الرقعة نقيّة، وتُحمل k في قناة ألفا، فيتولّى المزجَ المتصفحُ فوق
+       الصورة بدقّتها الكاملة: ما يَفضُل من الأصل يَفضُل بتفاصيله. */
+    const k = (opts.strength ?? 1) * Math.min(1, Math.max(0.35, fit));
     const rgba = new Uint8ClampedArray(N * 4);
     for (let i = 0; i < N; i++) {
-      for (let c = 0; c < 3; c++) {
-        rgba[i * 4 + c] = Math.round((src[c * N + i] * (1 - k) + out[c * N + i] * k) * 255);
-      }
-      rgba[i * 4 + 3] = Math.round(MASK[i] * 255);
+      for (let c = 0; c < 3; c++) rgba[i * 4 + c] = Math.round(out[c * N + i] * 255);
+      rgba[i * 4 + 3] = Math.round(MASK[i] * k * 255);
     }
-    results.push({ rgba, inv: invert(M), score: faces[f].score, box: faces[f].box });
+    results.push({ rgba, inv: invert(M), score: faces[f].score, box: faces[f].box, fit, k });
   }
   return { faces: results, ms: Math.round(performance.now() - t0), ep, found: faces.length };
 }
