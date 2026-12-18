@@ -556,12 +556,27 @@ function sayMicToggle() {
    الإقلاع فالمحاولة السابقة لم تكتمل — أي أن اللسان مات — فلا نعيدها
    تلقائيًا، ونقول للمستخدم ما جرى. */
 const AI_MARK = 'adasa-ai-try';
+
+/* شاهدُ الانهيار يحمل اسم النموذج الذي انهار.
+
+   بلا ذلك يبقى الشاهد بعد إصلاح السبب، فيتّهم نسخةً لم تعد موجودة: ظلّ
+   التطبيق يقول «توقّف آخر مرة لضيق الذاكرة» وهو على نموذجٍ آخر لم يتوقّف
+   قطّ. انهيارُ نموذجٍ ماضٍ ليس تهمةً على خَلَفه، فالشاهد يسقط بتبدّل
+   النموذج. والقيمة القديمة (رقم مجرّد) تسقط معها. */
+const AI_VER = 'gpen-bfr-256';
 const aiMark = {
-  set() { try { localStorage.setItem(AI_MARK, String(+(localStorage.getItem(AI_MARK) || 0) + 1)); } catch { /* لا بأس */ } },
+  read() {
+    try {
+      const v = JSON.parse(localStorage.getItem(AI_MARK) || 'null');
+      return v && v.m === AI_VER ? (+v.n || 0) : 0;
+    } catch { return 0; }
+  },
+  set() { try { localStorage.setItem(AI_MARK, JSON.stringify({ m: AI_VER, n: aiMark.read() + 1 })); } catch { /* لا بأس */ } },
   clear() { try { localStorage.removeItem(AI_MARK); } catch { /* لا بأس */ } },
-  fails() { try { return +(localStorage.getItem(AI_MARK) || 0); } catch { return 0; } },
+  fails() { return aiMark.read(); },
 };
 const AI_CRASHED = aiMark.fails();      // يُقرأ مرّة عند الإقلاع، قبل أي كتابة
+if (!AI_CRASHED) aiMark.clear();        // شاهدُ نموذجٍ ماضٍ: يُمسح ولا يُورَّث
 
 const faceWord = (n) =>
   n === 1 ? 'وجه واحد' : n === 2 ? 'وجهان' : n <= 10 ? `${ar(n)} وجوه` : `${ar(n)} وجهًا`;
