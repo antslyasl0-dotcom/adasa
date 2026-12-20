@@ -21,6 +21,7 @@ export const PANELS = [
       { id: 'shadows', name: 'الظلال', min: -1, max: 1, step: 0.01 },
       { id: 'whites', name: 'الأبيض', min: -1, max: 1, step: 0.01 },
       { id: 'blacks', name: 'الأسود', min: -1, max: 1, step: 0.01 },
+      { id: 'faceBalance', name: 'موازنة الوجوه', min: 0, max: 1, step: 0.01, needsFace: true },
     ],
   },
   {
@@ -87,6 +88,8 @@ export function applyPreset(base, preset) {
   out.shadowTint = Object.assign({ hue: 210, amount: 0 }, preset.shadowTint || {});
   out.highlightTint = Object.assign({ hue: 40, amount: 0 }, preset.highlightTint || {});
   out.grainSeed = base.grainSeed;
+  // الموازنة تصحيحٌ لهذه الصورة بعينها، لا مظهرٌ يحمله الفلتر، فتنجو منه
+  out.faceBalance = base.faceBalance || 0;
   return out;
 }
 

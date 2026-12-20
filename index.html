@@ -58,6 +58,9 @@
     <button id="btnUndo" class="icon" aria-label="تراجع" disabled>
       <svg viewBox="0 0 24 24"><path d="M9 7 4 12l5 5"/><path d="M4 12h9a6 6 0 0 1 0 12h-2"/></svg>
     </button>
+    <button id="btnSettings" class="icon" aria-label="الإعدادات">
+      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.6v2.6M12 18.8v2.6M21.4 12h-2.6M5.2 12H2.6M18.6 5.4l-1.9 1.9M7.3 16.7l-1.9 1.9M18.6 18.6l-1.9-1.9M7.3 7.3 5.4 5.4"/></svg>
+    </button>
   </header>
 
   <div id="stage">
@@ -207,6 +210,83 @@
 </section>
 
 <!-- ===== شاشة القصّ ===== -->
+<!-- ===== الإعدادات ===== -->
+<section id="settings" class="screen hidden">
+  <header class="top">
+    <button id="setClose" class="txt">تمّ</button>
+    <div class="t-mid">
+      <span class="t-name">الإعدادات</span>
+      <span id="setTag" class="t-scene"></span>
+    </div>
+    <button id="setReset" class="txt">الأصل</button>
+  </header>
+
+  <div class="set-body">
+
+    <h3 class="set-h">المعالجة</h3>
+    <div class="set-card">
+      <div class="set-row col">
+        <div class="set-lab">قوّة الضبط التلقائي</div>
+        <div id="setStrength" class="seg"></div>
+        <p class="set-hint">كم يتدخّل التطبيق حين يضبط الصورة.</p>
+      </div>
+      <label class="set-row">
+        <span><b>اضبط الصورة بمجرّد فتحها</b><small>بلا ضغط زرّ.</small></span>
+        <input type="checkbox" id="setAuto" class="sw">
+      </label>
+      <label class="set-row">
+        <span><b>موازنة الوجوه</b><small>يرفع الوجه المعتم ويخفض المضيء حتى تتساوى الوجوه، ويدفّئ ما ابتلّ بضوءٍ ملوّن — وتبقى الخلفية كما هي. يحتاج كاشف الوجوه.</small></span>
+        <input type="checkbox" id="setFaceBal" class="sw">
+      </label>
+      <label class="set-row">
+        <span><b>تنعيم البشرة</b><small>مطفأ افتراضيًّا: التنعيم يأكل التفاصيل.</small></span>
+        <input type="checkbox" id="setSkin" class="sw">
+      </label>
+    </div>
+
+    <h3 class="set-h">الحفظ</h3>
+    <div class="set-card">
+      <div class="set-row col">
+        <div class="set-lab">مقاس الحفظ</div>
+        <div id="setQuality" class="seg"></div>
+      </div>
+      <label class="set-row">
+        <span><b>احذف موقع GPS عند الحفظ</b><small>يبقى التاريخ والكاميرا وبقيّة EXIF.</small></span>
+        <input type="checkbox" id="setGps" class="sw">
+      </label>
+    </div>
+
+    <h3 class="set-h">الخصوصية</h3>
+    <div class="set-card">
+      <label class="set-row">
+        <span><b>تعلّم من تعديلاتي</b><small>يقارن اقتراحه بما استقرّ عليه اختيارك، ويميل نحوك مع الوقت. محليّ بالكامل.</small></span>
+        <input type="checkbox" id="setTaste" class="sw">
+      </label>
+      <label class="set-row">
+        <span><b>أرسل معاينة الصورة إلى Claude</b><small class="warn">يكسر وعد «صورك لا تغادر جوالك»: تُرسَل معاينة ٥١٢ بكسل إلى خوادم Anthropic. الوصف النصّي وحده يُرسل حين يكون مطفأً.</small></span>
+        <input type="checkbox" id="setClaudeImg" class="sw">
+      </label>
+      <div class="set-row">
+        <span><b>سجلّ آخر خمس صور</b><small id="setHistNote">محفوظ في جهازك وحده.</small></span>
+        <button id="setHistClear" class="link">امسحه</button>
+      </div>
+    </div>
+
+    <h3 class="set-h">الجهاز</h3>
+    <div class="set-card">
+      <div class="set-row">
+        <span><b>نموذج ترميم الوجوه</b><small id="setModelNote">—</small></span>
+        <button id="setModelDrop" class="link hidden">احذفه</button>
+      </div>
+      <div class="set-row">
+        <span><b>النسخة</b><small id="setVer">—</small></span>
+      </div>
+    </div>
+
+    <p class="set-foot">لا شيء ممّا هنا يغادر جهازك. الإعدادات في تخزين المتصفّح وحده، ومفتاح Claude معمّى بعبارة سرّك.</p>
+  </div>
+</section>
+
 <section id="cropper" class="screen hidden">
   <header class="top">
     <button id="crCancel" class="txt">إلغاء</button>

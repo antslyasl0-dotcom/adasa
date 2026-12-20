@@ -60,6 +60,9 @@ export class Engine {
     this.floatOK = !!(gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float'));
     this.rl = [0,1,2,3,4].map(() => this.makeTarget(1, 1, this.floatOK));   // O · E0 · E1 · T1 · T2
     this.uloc = new Map();
+    // قناع موازنة الوجوه، وبديلٌ محايد بحجم بكسل حتى لا يتفرّع الشيدر
+    this.faceTex = null;
+    this.faceNull = this.makeTex(1, 1, new Uint8Array([128, 128, 128, 0]));
   }
 
   makeTex(w, h, data = null, float = false) {
@@ -127,6 +130,32 @@ export class Engine {
     this.imgW = w; this.imgH = h;
     this.blurReady = false;
     return this;
+  }
+
+  /* قناع موازنة الوجوه: بيانات RGBA من faces.js، أو null لإلغائه */
+  setFaceMask(mask) {
+    const gl = this.gl;
+    if (this.faceTex) { gl.deleteTexture(this.faceTex); this.faceTex = null; }
+    if (!mask) return this;
+    const t = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, mask.w, mask.h, 0, gl.RGBA, gl.UNSIGNED_BYTE, mask.data);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    this.faceTex = t;
+    return this;
+  }
+
+  /* يربط القناع ويضبط قوّته — تُستدعى في المعاينة وفي كلّ بلاطة تصدير */
+  bindFace(amt) {
+    const gl = this.gl;
+    gl.activeTexture(gl.TEXTURE4);
+    gl.bindTexture(gl.TEXTURE_2D, this.faceTex || this.faceNull);
+    gl.uniform1i(this.loc(this.pMain, 'uFaceMask'), 4);
+    gl.uniform1f(this.loc(this.pMain, 'uFaceAmt'), this.faceTex ? (amt || 0) : 0);
   }
 
   /* صورة المقارنة «قبل»: الأصل كما جاء من الكاميرا. مرّر null لإلغائها. */
@@ -303,6 +332,7 @@ export class Engine {
     gl.uniform2f(this.loc(this.pMain, 'uBlurTexel'), this.blurTexel[0], this.blurTexel[1]);
     gl.uniform4f(this.loc(this.pMain, 'uTile'), 0, 0, 1, 1);
     gl.uniform1f(this.loc(this.pMain, 'uSplit'), splitX);
+    this.bindFace(p.faceBalance);
     this.setUniforms(p);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
@@ -357,6 +387,7 @@ export class Engine {
         gl.uniform2f(this.loc(this.pMain, 'uTexel'), 1 / outW, 1 / outH);
         gl.uniform2f(this.loc(this.pMain, 'uBlurTexel'), this.blurTexel[0], this.blurTexel[1]);
         gl.uniform1f(this.loc(this.pMain, 'uSplit'), 1);
+        this.bindFace(p.faceBalance);
         this.setUniforms(p);
 
         gl.viewport(0, 0, w, h);
@@ -373,7 +404,8 @@ export class Engine {
     const gl = this.gl;
     if (this.texSrc) gl.deleteTexture(this.texSrc);
     if (this.texOrig) gl.deleteTexture(this.texOrig);
-    this.texSrc = null; this.texOrig = null;
+    if (this.faceTex) gl.deleteTexture(this.faceTex);
+    this.texSrc = null; this.texOrig = null; this.faceTex = null;
   }
 }
 

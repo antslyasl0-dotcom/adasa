@@ -193,6 +193,7 @@ export function autoParams(s, strength = 'balanced', opts = {}) {
   /* 1 — التعريض.
      مع وجه: نستهدف إضاءة البشرة نفسها لا وسيط الصورة، وإلا أضاءت الخلفيةُ الوجهَ أو أعتمته.
      ليلًا: نرفع قليلًا فقط — الصورة الليلية يجب أن تبقى ليلية. */
+  const fb = !!opts.faceBalance;
   let ev;
   if (s.hasFace && s.skinLum > 0.02) {
     ev = Math.log2(clampR(0.58 / s.skinLum, 0.5, 2.2));
@@ -208,8 +209,12 @@ export function autoParams(s, strength = 'balanced', opts = {}) {
   // أغلب الصور سليمة، والعبث بها أسوأ من تركها.
   if (Math.abs(ev) < 0.18) ev = 0;
   else ev -= Math.sign(ev) * 0.12;
-  const evCap = s.scene === 'night' ? 0.55 : 1.2;
+  let evCap = s.scene === 'night' ? 0.55 : 1.2;
   if (s.clipHi > 0.02) ev = Math.min(ev, 0.1);
+  /* القناع ينقذ الوجوه واحدًا واحدًا، فلم يبقَ على التعريض العامّ إلا أن
+     يرفع المشهد لمسةً. ترك قياس البشرة يقوده كان يرفع الغرفة كلّها لأجل
+     وجهٍ معتم في زاويتها، فيذهب الليل من الصورة الليلية. */
+  if (fb && ev > 0) { ev *= 0.42; evCap = Math.min(evCap, 0.42); }
   o.exposure = clampR(ev * k, -1.1, evCap);
   const gain = Math.pow(2, o.exposure);            // ما سيحدث للهيستوغرام بعد التعريض
 
@@ -221,6 +226,7 @@ export function autoParams(s, strength = 'balanced', opts = {}) {
   let shadowNeed = 0.12 + s.clipLo * 1.9 + Math.max(0, 0.09 - s.pct.p05 * gain) * 1.6;
   // موضوع مضاء جيدًا أصلًا (فلاش مثلًا): لا داعي لإخراج الخلفية المظلمة من عتمتها
   if (s.hasFace && Math.abs(ev) < 0.3) shadowNeed *= 0.55;
+  if (fb) shadowNeed *= 0.32;            // فتح الظلال كان يُستعمل لإنقاذ الوجوه، وقد كُفيت
   o.shadows = clampR(shadowNeed * k, 0, 0.5);
   if (s.scene === 'food' && s.warmCenter > 0.2) o.shadows *= 0.75;
   if (s.scene === 'night') o.shadows = Math.min(o.shadows, 0.26 * k);
@@ -231,6 +237,9 @@ export function autoParams(s, strength = 'balanced', opts = {}) {
   o.whites = clampR((0.985 - whiteAfter) * 1.3 * k, -0.35, 0.28);
   o.blacks = clampR(-(blackAfter - 0.005) * 1.1 * k, -0.3, 0.25);
   if (s.clipLo > 0.03) o.blacks = Math.max(o.blacks, 0.04);
+  /* أرضيّة السواد: صورةٌ لا بكسل فيها تحت العُشر تبدو مغسولة مهما أُحكم
+     ضبطها. مع الموازنة نمنع رفع السواد، ونشدّه قليلًا في المشهد المعتم. */
+  if (fb) o.blacks = Math.max(o.blacks, s.isDark ? 0.07 : 0.0);
 
   /* 5 — التباين: يُرفع للمسطّح، ولا يُخفَّض إلا قليلًا */
   const spread = s.pct.p95 - s.pct.p05;
@@ -246,6 +255,8 @@ export function autoParams(s, strength = 'balanced', opts = {}) {
   let wbK = 0.55 * (castMag > 0.3 ? Math.max(0.15, 0.3 / castMag) : 1);
   if (s.scene === 'night') wbK = Math.min(wbK, 0.3 * (castMag > 0.3 ? 0.3 / castMag : 1));
   if (opts.keepMood) wbK *= 0.5;
+  // القناع يدفّئ كلّ وجهٍ بقدره، فالتصحيح العامّ لم يعد مسؤولًا عن البشرة
+  if (fb) wbK *= 0.6;
   o.temp = clampR(s.castWarmNeeded * wbK * k, -0.45, 0.45);
   o.tint = clampR(-s.castTintNeeded * wbK * 0.8 * k, -0.35, 0.35);
 
@@ -283,6 +294,7 @@ export function autoParams(s, strength = 'balanced', opts = {}) {
   if (s.scene === 'night') o.shadowTint = { hue: 220, amount: 0.05 * k };
 
   o.vignette = 0; o.grain = 0; o.fade = 0; o.skin = 0;
+  o.faceBalance = fb ? clampR(0.9 * k, 0, 1) : 0;
   return o;
 }
 

@@ -7,6 +7,8 @@ import { FaceAI } from './ai.js';
 import { PLATFORMS, minScale, toRect, outputSize, drawRect } from './crop.js';
 import { detectTilt, worthSuggesting } from './tilt.js';
 import { openCropper, rectFor } from './cropui.js';
+import { buildFaceMask } from './faces.js';
+import * as SET from './settings.js';
 import { findExif, sanitize, inject, hasGPS, describeExif } from './exif.js';
 import * as HIST from './history.js';
 import * as TASTE from './taste.js';
@@ -23,7 +25,7 @@ const S = {
   engine: null, thumbEngine: null, thumbScratch: null,
   base: defaults(),            // التعديلات اليدوية/التلقائية
   presetId: null, presetAmt: 1,
-  stats: null, strength: 'balanced', quality: 'high',
+  stats: null, strength: SET.get('strength'), quality: SET.get('quality'),
   mode: 'auto', editTab: 'light', band: 'red',
   undo: [], compare: false, thumbsFor: null,
   ai: null, aiOn: true, aiAmt: 0.75, aiFaces: 0, aiBusy: false,
@@ -160,7 +162,7 @@ async function loadFile(file, restore) {
     for (const old of new Set([S.src, S.aiFull, S.orig, S.bitmap])) {
       if (old && old !== bmp) freeImage(old);
     }
-    S.src = bmp; S.aiFull = null; S.tilt = null;
+    S.src = bmp; S.aiFull = null; S.tilt = null; S.faceBoxes = []; S.faceMask = null;
     S.crop = (restore && restore.crop) || null;
     S.bitmap = bmp; S.orig = bmp; S.iw = bmp.width; S.ih = bmp.height;
 
@@ -196,13 +198,15 @@ async function loadFile(file, restore) {
     try {
       const d = await S.ai.detect(bmp);
       S.aiFaces = d.count;
+      S.faceBoxes = d.faces.map((f) => f.box);      // بإحداثيات S.src
+      refreshFaceMask();
       S.stats.faceCount = d.count;
       S.stats.hasFace = d.count > 0;
       if (d.count > 0 && S.stats.scene !== 'people' && d.faces[0].score > 0.8) S.stats.scene = 'people';
     } catch { /* الكاشف اختياري — التحليل يكفي بدونه */ }
 
     syncInfo();
-    $('#tglSkin').checked = false;
+    $('#tglSkin').checked = SET.get('skin') && !!S.stats.hasFace;
     syncUndo();
     buildSliders();
     draw();
@@ -210,8 +214,9 @@ async function loadFile(file, restore) {
       applyState(restore.state);
       toast('عُدنا إلى حيث تركت');
     } else {
-      /* تطبيق التصحيح مباشرة — هذا ما طلبه المستخدم: زرّ واحد وخلاص */
-      applyAuto(false, true);
+      /* تطبيق التصحيح مباشرة — هذا ما طلبه المستخدم: زرّ واحد وخلاص.
+         ومن أطفأه من الإعدادات تُفتح له الصورة كما جاءت من الكاميرا. */
+      if (SET.get('autoOnOpen')) applyAuto(false, true);
     }
     syncAI();
     /* ثم يأتي الذكاء الاصطناعي فوقه، إن كان النموذج محمّلًا */
@@ -282,7 +287,39 @@ async function rebuildCrop() {
   const keep = S.stats ? { hasFace: S.stats.hasFace, faceCount: S.stats.faceCount } : null;
   S.stats = analyze(cv);
   if (keep) Object.assign(S.stats, keep);
+  refreshFaceMask();
   draw();
+}
+
+/* ===== قناع موازنة الوجوه =====
+   الصناديق محفوظة بإحداثيات S.src، والقصّ قد يزيحها ويدوّرها ويغيّر
+   مقاسها، فتُمرَّر بنفس تحويل drawRect قبل بناء القناع. */
+function refreshFaceMask() {
+  if (!S.engine || !S.bitmap) return;
+  if (!S.faceBoxes || !S.faceBoxes.length) {
+    S.faceMask = null;
+    S.engine.setFaceMask(null);
+    return;
+  }
+  let boxes = S.faceBoxes;
+  if (S.crop) {
+    const r = rectFor(S.crop, S.src.width, S.src.height);
+    const sx = S.iw / r.w, sy = S.ih / r.h;
+    const t = (r.angle || 0) * Math.PI / 180, co = Math.cos(t), si = Math.sin(t);
+    boxes = boxes.map((b) => {
+      const vx = b[0] + b[2] / 2 - r.cx, vy = b[1] + b[3] / 2 - r.cy;
+      const rx = vx * co - vy * si, ry = vx * si + vy * co;
+      const w = b[2] * sx, h = b[3] * sy;
+      return [S.iw / 2 + rx * sx - w / 2, S.ih / 2 + ry * sy - h / 2, w, h];
+    }).filter((b) => b[0] + b[2] > 0 && b[1] + b[3] > 0 && b[0] < S.iw && b[1] < S.ih);
+  }
+  try {
+    S.faceMask = buildFaceMask(S.bitmap, S.iw, S.ih, boxes);
+  } catch (e) {
+    console.error('موازنة الوجوه:', e);
+    S.faceMask = null;
+  }
+  S.engine.setFaceMask(S.faceMask);
 }
 
 function syncInfo() {
@@ -309,7 +346,7 @@ function advice(s) {
 function applyAuto(withFilter, silent) {
   if (!S.stats) return;
   pushUndo();
-  const a = autoParams(S.stats, S.strength);
+  const a = autoParams(S.stats, S.strength, { faceBalance: SET.get('faceBalance') && !!S.faceMask });
   const b = defaults();
   for (const id of Object.keys(PARAM_BY_ID)) b[id] = a[id] !== undefined ? a[id] : 0;
   if (a.hsl) for (const k of Object.keys(a.hsl)) b.hsl[k] = { h: 0, s: 0, l: 0, ...a.hsl[k] };
@@ -318,7 +355,7 @@ function applyAuto(withFilter, silent) {
   if ($('#tglSkin').checked && S.stats.hasFace) b.skin = 0.45;
 
   /* ما تعلّمه عنك، مضافًا فوق الاقتراح */
-  const bias = TASTE.biasFor(S.stats.scene);
+  const bias = SET.get('taste') ? TASTE.biasFor(S.stats.scene) : null;
   if (bias) {
     for (const id of Object.keys(bias)) {
       const def = PARAM_BY_ID[id];
@@ -793,7 +830,7 @@ function syncTaste() {
 function learnFromSave() {
   if (!S.stats || !S.proposed) return;
   try {
-    const r = TASTE.learn(S.stats.scene, S.proposed, S.base);
+    const r = SET.get('taste') ? TASTE.learn(S.stats.scene, S.proposed, S.base) : null;
     if (r) syncTaste();
   } catch { /* التعلّم تحسين لا شرط */ }
 }
@@ -1139,6 +1176,8 @@ function buildSliders() {
   const el = $('#sliders');
   el.innerHTML = '';
   for (const a of panel.params) {
+    // لا معنى لموازنة وجوهٍ غير موجودة، ولا لعرضها وهي مطفأةٌ من الإعدادات
+    if (a.needsFace && !(S.faceMask && SET.get('faceBalance'))) continue;
     const row = document.createElement('div');
     row.className = 'sl';
     const lab = document.createElement('label');
@@ -1279,7 +1318,7 @@ async function exportBlob() {
   /* أعِد بيانات الأصل بلا موقع ولا مصغّرة */
   if (S.exif && blob) {
     try {
-      const clean = sanitize(S.exif, { width: ow, height: oh });
+      const clean = sanitize(S.exif, { width: ow, height: oh, keepGps: !SET.get('stripGps') });
       if (clean) {
         const bytes = inject(new Uint8Array(await blob.arrayBuffer()), clean);
         blob = new Blob([bytes], { type: 'image/jpeg' });
@@ -1379,6 +1418,137 @@ function initCompare() {
   st.addEventListener('contextmenu', (e) => e.preventDefault());
 }
 
+/* النسخة من اسم الذاكرة المخبوءة نفسها، لا من ثابتٍ في الكود:
+   الثابت يتخلّف عن sw.js عند أوّل نشرةٍ يُنسى فيها تحديثه، فيكذب على
+   صاحبه في اللحظة التي يُسأل فيها «أيّ نسخةٍ عندي؟». */
+async function appVersion() {
+  try {
+    const keys = await caches.keys();
+    const mine = keys.filter((k) => k.startsWith('adasa-v')).sort();
+    if (mine.length) return mine[mine.length - 1].replace('adasa-', '');
+  } catch { /* لا ذاكرة مخبوءة: متصفّحٌ بلا عامل خدمة، أو تصفّحٌ خاصّ */ }
+  return 'تعمل بلا تخزينٍ مسبق';
+}
+
+/* ================= صفحة الإعدادات ================= */
+/* ترتيبٌ مقصود: ما يُضبط مرّةً ويبقى صار في صفحةٍ وحده، وما يُغيَّر لكلّ
+   صورة بقي في اللوحات. وكلّ مفتاحٍ هنا موصولٌ بسلوكٍ فعليّ — لا زينة. */
+
+function openSettings() {
+  buildSettings();
+  $('#settings').classList.remove('hidden');
+}
+
+function closeSettings() {
+  $('#settings').classList.add('hidden');
+}
+
+function segInto(el, items, current, onPick) {
+  el.innerHTML = '';
+  for (const it of items) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = it.name;
+    b.className = it.id === current ? 'on' : '';
+    b.onclick = () => {
+      [...el.children].forEach((x) => x.classList.toggle('on', x === b));
+      onPick(it.id);
+    };
+    el.appendChild(b);
+  }
+}
+
+/* إعادة الضبط بعد تغيير إعدادٍ يمسّه — وبلا إزعاجٍ إن لم تُفتح صورة بعد */
+function reAuto() {
+  if (!S.stats) return;
+  if (SET.get('autoOnOpen')) applyAuto(false, true);
+  else { buildSliders(); draw(); }
+}
+
+function buildSettings() {
+  segInto($('#setStrength'), STRENGTHS, SET.get('strength'), (id) => {
+    SET.set('strength', id);
+    S.strength = id;
+    const nm = (STRENGTHS.find((v) => v.id === id) || {}).name;
+    $$('#strength button').forEach((x) => x.classList.toggle('on', x.textContent === nm));
+    reAuto();
+    setTag();
+  });
+  segInto($('#setQuality'), QUALITIES, SET.get('quality'), (id) => {
+    SET.set('quality', id);
+    S.quality = id;
+    const nm = (QUALITIES.find((v) => v.id === id) || {}).name;
+    $$('#quality button').forEach((x) => x.classList.toggle('on', x.textContent === nm));
+    if (S.bitmap) syncSave();
+    setTag();
+  });
+
+  const sw = (sel, key, after) => {
+    const el = $(sel);
+    el.checked = !!SET.get(key);
+    el.onchange = () => { SET.set(key, el.checked); setTag(); if (after) after(el.checked); };
+  };
+  sw('#setAuto', 'autoOnOpen');
+  sw('#setFaceBal', 'faceBalance', (on) => {
+    if (on && S.stats && !S.faceMask) toast('لا وجوه في هذه الصورة — ستعمل في صورةٍ فيها وجوه');
+    reAuto();
+  });
+  sw('#setSkin', 'skin', (on) => {
+    if (!S.stats) return;
+    $('#tglSkin').checked = on && !!S.stats.hasFace;
+    pushUndo();
+    S.base.skin = $('#tglSkin').checked ? 0.45 : 0;
+    buildSliders();
+    draw();
+  });
+  sw('#setGps', 'stripGps', () => { if (S.bitmap) syncSave(); });
+  sw('#setTaste', 'taste', () => { syncTaste(); reAuto(); });
+
+  /* معاينة Claude مخزّنةٌ في claude.js لا هنا: مفتاحٌ واحد في مكانٍ واحد،
+     وإلّا اختلف ما تراه الصفحة عمّا يفعله الإرسال. */
+  const ci = $('#setClaudeImg');
+  ci.checked = CLAUDE.sendsImage();
+  ci.onchange = () => { CLAUDE.setSendsImage(ci.checked); syncSayCfg(); };
+
+  appVersion().then((v) => { $('#setVer').textContent = v; });
+  syncSettingsDevice();
+  setTag();
+}
+
+/* وسمُ «مغيَّرة»: كم إعدادًا خرج عن أصله */
+function setTag() {
+  const n = SET.changed().length;
+  $('#setTag').textContent = n ? ar(n) + ' مغيَّرة' : '';
+}
+
+async function syncSettingsDevice() {
+  const note = $('#setModelNote'), btn = $('#setModelDrop');
+  let cached = false;
+  try { cached = !!(S.ai && await S.ai.cached()); } catch { /* الكاشف اختياري */ }
+  note.textContent = cached ? 'محمّل في جهازك · ٧٢ م.ب' : 'غير محمّل — يُنزَّل عند أوّل ترميم';
+  btn.classList.toggle('hidden', !cached);
+  btn.onclick = async () => { await aiForget(); syncSettingsDevice(); };
+}
+
+function initSettings() {
+  $('#btnSettings').onclick = openSettings;
+  $('#setClose').onclick = closeSettings;
+  $('#setReset').onclick = () => {
+    SET.reset();
+    S.strength = SET.get('strength');
+    S.quality = SET.get('quality');
+    buildSettings();
+    reAuto();
+    if (S.bitmap) syncSave();
+    toast('رجعت الإعدادات إلى أصلها');
+  };
+  $('#setHistClear').onclick = async () => {
+    await HIST.clear();
+    $('#setHistNote').textContent = 'مُسح.';
+    toast('مُسح السجلّ');
+  };
+}
+
 function init() {
   $('#btnPick').onclick = () => $('#file').click();
   /* صورة أخرى: إلى شاشة البداية إن كان فيها سجلّ يُستأنف، وإلا إلى المنتقي */
@@ -1412,6 +1582,7 @@ function init() {
     aiRestrength();
   };
   $('#btnAiForget').onclick = aiForget;
+  initSettings();
   $('#btnAiGet').onclick = async () => {
     $('#btnAiGet').disabled = true;
     aiState('جارٍ التنزيل…', 'busy');

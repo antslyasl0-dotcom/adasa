@@ -84,6 +84,8 @@ uniform vec3  uShadowTint, uHighlightTint;   // تدرّج لوني (hue مرم�
 uniform float uHueShift[8], uSatShift[8], uLumShift[8];   // مازج HSL لثماني قنوات
 uniform vec2  uBlurTexel;   // بكسل نسيج التمويه
 uniform float uSkin;         // تنعيم البشرة
+uniform sampler2D uFaceMask; // موازنة الوجوه: r=تعريض g=دفء b=تشبّع a=تغطية
+uniform float uFaceAmt;      // قوّة الموازنة
 
 const float EPS = 1e-6;
 
@@ -112,6 +114,25 @@ vec3 hsv2rgb(vec3 c){
 
 float rand(vec2 co){ return fract(sin(dot(co, vec2(12.9898, 78.233))) * 43758.5453); }
 
+/* وزن «هذا بكسل بشرة» — نفس الصيغة الموجودة في faces.js حرفًا بحرف،
+   فما يُقاس على المعالج هو ما يُرفع على كرت الرسوميات. */
+float skinWeight(vec3 c){
+  float mx = max(max(c.r, c.g), c.b), mn = min(min(c.r, c.g), c.b);
+  float d = mx - mn;
+  if (mx < 0.012 || d < 1e-6) return 0.0;
+  float h;
+  if (mx == c.r)      h = ((c.g - c.b) / d) / 6.0;
+  else if (mx == c.g) h = (2.0 + (c.b - c.r) / d) / 6.0;
+  else                h = (4.0 + (c.r - c.g) / d) / 6.0;
+  if (h < 0.0) h += 1.0;
+  float sat = d / mx;
+  float hh = h > 0.6 ? h - 1.0 : h;
+  float wh = smoothstep(-0.075, -0.025, hh) * (1.0 - smoothstep(0.125, 0.175, hh));
+  float ws = smoothstep(0.045, 0.11, sat) * (1.0 - smoothstep(0.72, 0.92, sat));
+  float wv = smoothstep(0.012, 0.05, mx);
+  return wh * ws * wv;
+}
+
 /* وزن ناعم لقناة لونية حول زاوية مركزية */
 float bandWeight(float hue, float center){
   float d = abs(hue - center);
@@ -134,6 +155,27 @@ void main(){
   c.g *= 1.0 + uTint * 0.22;
   c.r *= 1.0 - uTint * 0.07;
   c.b *= 1.0 - uTint * 0.07;
+
+  /* ===== موازنة الوجوه =====
+     قبل أيّ عملية عامّة: الوجه يُصحَّح وحده، ثمّ تمرّ التدرّجات النغمية على
+     صورةٍ وجوهها صحيحة أصلًا، فلا تُضطرّ إلى رفع الغرفة كلّها لأجلها. */
+  if (uFaceAmt > 0.001) {
+    vec4 fm = texture(uFaceMask, gUV);
+    if (fm.a > 0.004) {
+      float skin = skinWeight(toSRGB(c));
+      // الشعر والنظّارة داخل البيضاوي يأخذان نصيبًا أقلّ، لا صفرًا،
+      // وإلّا ظهر الوجه مضاءً فوق رأسٍ معتم — وهذا أسوأ من قبلُ.
+      float kf = fm.a * mix(0.34, 1.0, skin) * uFaceAmt;
+      float ev = (fm.r * 4.0 - 2.0) * kf;
+      float dw = (fm.g - 0.5) * kf;
+      float ds = (fm.b - 0.5) * kf;
+      c *= exp2(ev);
+      c.r *= 1.0 + dw * 0.85;
+      c.b *= 1.0 - dw * 0.85;
+      float lf = luma(c);
+      c = max(mix(vec3(lf), c, 1.0 + ds * 2.2), 0.0);
+    }
+  }
 
   /* ===== إزالة الضباب: طرح الضوء المتناثر مع رفع التباين ===== */
   if (abs(uDehaze) > 0.001) {

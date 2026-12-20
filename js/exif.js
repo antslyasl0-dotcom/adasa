@@ -122,9 +122,12 @@ export function sanitize(app1, out) {
   };
   pushIFD(ifd0, false);
 
+  /* حذف الموقع هو الأصل، ومن أبقاه فعن اختيارٍ صريح من الإعدادات:
+     المصوّر الذي يؤرّخ رحلةً قد يريد الإحداثيات في ملفّه. */
+  const keepGps = !!(out && out.keepGps);
   let gpsEntry = null, exifIFD = null;
   for (const e of ifd0.entries) {
-    if (e.tag === GPS_PTR) gpsEntry = e;
+    if (e.tag === GPS_PTR && !keepGps) gpsEntry = e;
     else if (e.tag === EXIF_PTR) {
       exifIFD = readIFD(d, m, tiff, m.u32(e.p + 8), limit);
       if (!exifIFD) return null;
